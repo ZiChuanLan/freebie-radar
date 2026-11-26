@@ -900,13 +900,13 @@ export function App() {
   );
 
   return (
-    <div className="workspace-shell flex min-h-screen flex-col bg-surface lg:flex-row">
+    <div className="workspace-shell flex min-h-screen flex-col bg-canvas lg:flex-row">
       {/* 左侧连续导轨（移动端为顶部收拢区） */}
-      <aside className="workspace-rail w-full shrink-0 border-b border-ink-200 bg-canvas/70 px-3.5 py-3 lg:flex lg:w-[240px] lg:flex-col lg:gap-4 lg:border-r lg:border-b-0 lg:bg-canvas lg:px-3 lg:py-4">
+      <aside className="workspace-rail w-full shrink-0 border-b border-ink-200 bg-surface px-3.5 py-3 lg:flex lg:w-[244px] lg:flex-col lg:gap-4 lg:border-r lg:border-b-0 lg:px-3.5 lg:py-4">
         {/* 品牌行：说明/RSS/GitHub/导出/刷新 全部收进这一行，省掉整条第二栏 */}
         <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-accent-solid" aria-hidden="true" />
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-accent-solid ring-4 ring-brand-subtle" aria-hidden="true" />
             <h1 className="shrink-0 whitespace-nowrap text-[14px] font-semibold tracking-tight text-ink-950">{t("资源雷达")}</h1>
           </div>
           <span className="hidden font-mono text-[11px] tabular-nums text-ink-400 lg:inline">
@@ -987,7 +987,7 @@ export function App() {
               }
             }}
             placeholder={t("搜索资源、兑换码…")}
-            className="h-8 w-full rounded-md border border-ink-200 bg-surface pr-8 pl-8 text-[12px] text-ink-950 transition-colors outline-none placeholder:text-ink-400 focus:border-accent"
+            className="h-8 w-full rounded-lg border border-ink-200 bg-canvas/75 pr-8 pl-8 text-[12px] text-ink-950 transition-colors outline-none placeholder:text-ink-400 focus:border-accent focus:bg-surface"
           />
           {search ? (
             <button
@@ -1099,23 +1099,23 @@ export function App() {
         )}
       </aside>
 
-      {/* 右侧纯白主工作区 */}
-      <div className="flex min-w-0 flex-1 flex-col bg-surface">
-        {/* 桌面 48px 顶栏 */}
-        <header className="sticky top-0 z-20 hidden h-12 items-center justify-between gap-4 border-b border-ink-200 bg-surface/95 px-6 backdrop-blur-sm lg:flex">
+      {/* 右侧主工作区 */}
+      <div className="flex min-w-0 flex-1 flex-col bg-canvas">
+        {/* 桌面 52px 顶栏 */}
+        <header className="sticky top-0 z-20 hidden h-13 items-center justify-between gap-4 border-b border-ink-200 bg-surface/85 px-6 backdrop-blur-md lg:flex">
           <div className="flex min-w-0 items-center gap-2 text-[13px]">
             <span className="text-ink-500">{tab === "me" || ((tab === "rules" || tab === "push") && effectiveScope === "personal") ? t("个人空间") : ADMIN_TABS.has(tab) || tab === "admin" ? t("管理工作台") : t("公开内容")}</span>
             <ChevronRight size={12} className="text-ink-300" />
-            <span className="font-medium text-ink-900">{tabs.find((t) => t.key === tab)?.label ?? t("管理区")}</span>
+            <span className="font-semibold text-ink-950">{tabs.find((t) => t.key === tab)?.label ?? t("管理区")}</span>
           </div>
 
           <div className="flex shrink-0 items-center gap-3 text-[12px] text-ink-500">
-            {tab === "feed" && <><span className="font-mono tabular-nums">
-              24h <strong className="font-semibold text-ink-900">+{stats.data?.totals.last24h ?? "—"}</strong>
+            {tab === "feed" && <><span className="rounded-md border border-ink-200 bg-canvas px-2 py-1 font-mono tabular-nums">
+              24h <strong className="font-semibold text-ink-950">+{stats.data?.totals.last24h ?? "—"}</strong>
             </span>
             <a
               href={exportUrl}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-500 transition-colors hover:bg-ink-100 hover:text-ink-950"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-ink-200 bg-surface text-ink-600 transition-colors hover:bg-surface-hover hover:text-ink-950"
               title={t("按当前筛选导出 Markdown")}
               aria-label={t("按当前筛选导出 Markdown")}
             >
@@ -1125,7 +1125,7 @@ export function App() {
             <button
               type="button"
               onClick={refreshAll}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-ink-200 bg-surface text-ink-600 transition-colors hover:bg-ink-100 hover:text-ink-950"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-ink-200 bg-surface text-ink-600 transition-colors hover:bg-surface-hover hover:text-ink-950"
               title={t("刷新数据")}
             >
               <RefreshCw size={13} className={items.loading ? "animate-spin" : ""} />
@@ -1134,7 +1134,7 @@ export function App() {
         </header>
 
         {/* 主内容区 */}
-        <main className={tab === "feed" ? "workspace-content min-w-0 flex-1" : "workspace-content min-w-0 flex-1 px-3.5 py-3.5 sm:px-6 sm:py-5"}>
+        <main className={tab === "feed" ? "workspace-content min-w-0 flex-1" : "workspace-content min-w-0 flex-1 px-3.5 py-4 sm:px-6 sm:py-6"}>
           {/* 懒加载的面板首次进入时给一个轻量占位，避免整页闪白 */}
           {(ADMIN_TABS.has(tab) || tab === "admin") && <WorkspaceScopeBar
             scope={tab === "rules" || tab === "push" ? effectiveScope : "site"}
@@ -1184,7 +1184,7 @@ export function App() {
                 <button type="button" className="notice-dismiss" aria-label={t("收起站点公告")} onClick={closeWelcome}><X size={15} /></button>
               </section>}
               {/* 移动端：频道胶囊 + 筛选/视图压成一行，省掉两条整行按钮 */}
-              <div className="flex items-stretch border-b border-ink-100 bg-surface">
+              <div className="flex items-stretch border-b border-ink-200 bg-surface">
                 <div ref={channelRef} onScroll={syncChannelScroll} className="channel-nav no-scrollbar min-w-0 flex-1" role="group" aria-label={t("内容频道")}>
                   {PRIMARY_CHANNELS.map((p) => (
                     <button
@@ -1241,14 +1241,14 @@ export function App() {
                 canMarkRead={visible.some((item) => !item.read)}
                 onMarkRead={() => void markVisibleRead()}
               />
-              {/* 40px 细线筛选条（根据当前频道自适应隐藏无关的价格/方式筛选） */}
+              {/* 筛选条（根据当前频道自适应隐藏无关的价格/方式筛选） */}
               <div
                 className={
-                  "feed-controls border-b border-ink-200 bg-surface px-3.5 py-2.5 sm:px-6 sm:py-2 " +
+                  "feed-controls border-b border-ink-200 bg-canvas/55 px-3.5 py-2.5 sm:px-6 sm:py-2 " +
                   (mobileFilterBar ? "block" : "hidden sm:block")
                 }
               >
-                <div className="flex flex-wrap items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {/* 分类多选浮层（展开查看全部分类） */}
                   <div className="filter-category relative" ref={catRef}>
                     <button
@@ -1256,10 +1256,10 @@ export function App() {
                       aria-expanded={catOpen} aria-controls="category-filter-options"
                       onClick={() => setCatOpen((v) => !v)}
                       className={
-                        "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] transition-colors " +
+                        "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors " +
                         (categories.length
                           ? "border-brand-border bg-brand-subtle font-medium text-accent"
-                          : "border-transparent bg-canvas text-ink-600 hover:bg-canvas-subtle hover:text-ink-900")
+                          : "border-ink-200 bg-surface text-ink-700 hover:border-ink-300 hover:bg-surface-hover hover:text-ink-950")
                       }
                     >
                       <span>
@@ -1329,7 +1329,7 @@ export function App() {
                   {advancedFilters && <select
                     value={kindFilter}
                     onChange={(e) => setKindFilter(e.target.value)}
-                    className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                    className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                     title={t("内容形态")}
                   >
                     <option value="auto">{t("形态：")}{preset === "verified" ? t("真福利") : preset === "deal" ? t("好价") : preset === "opensource" ? t("开源") : preset === "news" ? t("要闻") : preset === "info" ? t("资讯") : t("全部")}</option>
@@ -1346,7 +1346,7 @@ export function App() {
                   <select
                     value={lang}
                     onChange={(e) => setLang(e.target.value as "all" | "zh" | "en")}
-                    className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                    className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                     title={t("按标题语言筛选")}
                   >
                     <option value="all">{t("语言：全部")}</option>
@@ -1360,7 +1360,7 @@ export function App() {
                       <select
                         value={priceCap}
                         onChange={(e) => setPriceCap(e.target.value)}
-                        className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                        className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                         title={t("价格上限")}
                       >
                         <option value="auto">
@@ -1377,7 +1377,7 @@ export function App() {
                       {advancedFilters && <select
                         value={obtain}
                         onChange={(e) => setObtain(e.target.value)}
-                        className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                        className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                         title={t(OBTAIN_HINT[obtain] ?? "获取方式")}
                       >
                         <option value="auto">
@@ -1397,7 +1397,7 @@ export function App() {
                   <select
                     value={range}
                     onChange={(e) => setRange(e.target.value)}
-                    className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                    className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                     title={t("发布时间窗口")}
                   >
                     <option value="auto">
@@ -1413,7 +1413,7 @@ export function App() {
                   {advancedFilters && <select
                     value={minScore}
                     onChange={(e) => setMinScore(e.target.value)}
-                    className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                    className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                     title={t("最低评分")}
                   >
                     <option value="all">{t("评分：不限")}</option>
@@ -1421,7 +1421,7 @@ export function App() {
                     <option value="60">{t("≥ 60 分")}</option>
                     <option value="70">{t("≥ 70 分")}</option>
                   </select>}
-                  <button type="button" aria-label={advancedFilters ? t("收起高级筛选") : t("高级筛选")} aria-expanded={advancedFilters} onClick={() => setAdvancedFilters((v) => !v)} className="inline-flex items-center gap-1 rounded-md px-2 text-[12px] font-medium text-accent hover:bg-brand-subtle">
+                  <button type="button" aria-label={advancedFilters ? t("收起高级筛选") : t("高级筛选")} aria-expanded={advancedFilters} onClick={() => setAdvancedFilters((v) => !v)} className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2.5 text-[12px] font-medium text-accent transition-colors hover:border-brand-border hover:bg-brand-subtle">
                     <SlidersHorizontal size={12} /> {advancedFilters ? t("收起高级筛选") : t("高级筛选")}
                     {(kindFilter !== "auto" || obtain !== "auto" || minScore !== "all") && <span className="h-1.5 w-1.5 rounded-full bg-accent-solid" aria-label={t("高级条件已生效")} />}
                   </button>
@@ -1429,7 +1429,7 @@ export function App() {
                   <select
                     value={sort}
                     onChange={(e) => setSort(e.target.value)}
-                    className="h-7 rounded-md border border-transparent bg-canvas px-2 text-[12px] font-medium text-ink-600 outline-none hover:bg-canvas-subtle hover:text-ink-900 focus:border-accent"
+                    className="h-8 cursor-pointer rounded-lg border border-ink-200 bg-surface px-2.5 text-[12px] font-medium text-ink-700 outline-none transition-colors hover:border-ink-300 hover:bg-surface-hover focus:border-accent"
                     title={t("排序方式")}
                   >
                     <option value="newest">{t("最新")}</option>
@@ -1444,10 +1444,10 @@ export function App() {
                     aria-pressed={unreadOnly}
                     onClick={() => setUnreadOnly((v) => !v)}
                     className={
-                      "h-7 rounded-md border px-2.5 text-[12px] font-medium transition-colors active:scale-[0.97] " +
+                      "h-8 cursor-pointer rounded-lg border px-2.5 text-[12px] font-medium transition-colors active:scale-[0.97] " +
                       (unreadOnly
                         ? "border-brand-border bg-brand-subtle text-accent"
-                        : "border-transparent bg-canvas text-ink-600 hover:bg-canvas-subtle")
+                        : "border-ink-200 bg-surface text-ink-700 hover:border-ink-300 hover:bg-surface-hover")
                     }
                   >
                     {t("未读")}
@@ -1476,18 +1476,19 @@ export function App() {
 
 
               {items.error && (
-                <div role="alert" className="mx-3.5 my-3 rounded-lg border border-alert-border bg-alert-subtle p-4 text-[13px] text-alert sm:mx-6">
+                <div role="alert" className="mx-3.5 my-3 rounded-xl border border-alert-border bg-alert-subtle p-4 text-[13px] text-alert sm:mx-6 sm:my-4">
                   {t("加载失败：")}{items.error} <button type="button" onClick={items.reload} className="ml-2 underline">{t("重新加载")}</button>
                 </div>
               )}
-              {items.loading && !visible.length && <div role="status" aria-label={t("资源加载中")} className="divide-y divide-ink-100">
+              {items.loading && !visible.length && <div role="status" aria-label={t("资源加载中")} className="divide-y divide-ink-100 bg-surface sm:mx-6 sm:my-4 sm:overflow-hidden sm:rounded-xl sm:border sm:border-ink-200 sm:shadow-[var(--shadow-panel)]">
                 {Array.from({ length: 5 }, (_, index) => <div key={index} className="flex items-center gap-4 px-6 py-5">
                   <div className="h-4 w-9 rounded bg-ink-100" /><div className="flex-1 space-y-2"><div className="h-3 w-2/3 rounded bg-ink-100" /><div className="h-2.5 w-1/3 rounded bg-ink-100" /></div>
                 </div>)}
               </div>}
 
               {viewMode === "compact" ? (
-                <div key={`compact-${preset}`} className="list-enter">
+                visible.length > 0 && (
+                <div key={`compact-${preset}`} className="list-enter bg-surface sm:mx-6 sm:my-4 sm:overflow-hidden sm:rounded-xl sm:border sm:border-ink-200 sm:shadow-[var(--shadow-panel)]">
                   {visible.map((item) => (
                     <Fragment key={item.id}>
                       <CompactRow
@@ -1530,14 +1531,15 @@ export function App() {
                     </Fragment>
                   ))}
                 </div>
+                )
               ) : (
                 <div
                   key={`grid-${preset}-${viewMode}`}
                   className={
                     "list-enter " +
                     (viewMode === "grid3"
-                      ? "grid grid-cols-1 gap-3.5 px-3.5 py-3 md:grid-cols-2 xl:grid-cols-3 sm:px-6 sm:py-4"
-                      : "grid grid-cols-1 gap-3.5 px-3.5 py-3 md:grid-cols-2 sm:px-6 sm:py-4")
+                      ? "grid grid-cols-1 gap-4 px-3.5 py-3 md:grid-cols-2 xl:grid-cols-3 sm:px-6 sm:py-5"
+                      : "grid grid-cols-1 gap-4 px-3.5 py-3 md:grid-cols-2 sm:px-6 sm:py-5")
                   }
                 >
                   {visible.map((item) => (
@@ -1545,6 +1547,7 @@ export function App() {
                       key={item.id}
                       item={item}
                       sourceName={sourceName}
+                      selected={detail?.id === item.id}
                       onPatch={patch}
                       onOpen={setDetail}
                       onQuickBlock={setQuickBlock}
@@ -1558,7 +1561,7 @@ export function App() {
               )}
 
               {!items.loading && !items.error && !visible.length && (
-                <div className="flex flex-col items-center gap-3 px-6 py-20 text-center">
+                <div className="panel mx-3.5 my-3 flex flex-col items-center gap-3 px-6 py-20 text-center sm:mx-6 sm:my-4">
                   <Radar size={28} className="text-ink-300" />
                   <div className="text-[17px] font-medium text-ink-900">{preset === "hidden" ? t("还没有已关闭的内容") : preset === "starred" ? t("还没有符合条件的收藏") : t("当前条件下暂无内容")}</div>
                   <p className="max-w-md text-[13px] leading-relaxed text-ink-500">
@@ -1911,7 +1914,6 @@ export function App() {
             const response = await fetch(`/api/admin/items/${id}/classification`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(update) });
             const result = await response.json() as { error?: string };
             if (!response.ok) throw new Error(result.error ?? t("保存分类失败"));
-            // A fresh detail carries personal state and manual metadata without crossing user/admin scopes.
             const fullResponse = await fetch(`/api/items/${id}`);
             if (fullResponse.ok) {
               const full = await fullResponse.json() as Item;

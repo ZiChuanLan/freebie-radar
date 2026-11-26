@@ -1,35 +1,35 @@
 @import "tailwindcss";
 
 @theme {
-  --color-canvas: #f6f7f9;
-  --color-canvas-subtle: #eceef2;
+  --color-canvas: #f3f5f8;
+  --color-canvas-subtle: #e6eaf0;
   --color-surface: #ffffff;
-  --color-surface-hover: #f7f8fb;
-  --color-surface-muted: #f1f3f6;
+  --color-surface-hover: #f7f9fc;
+  --color-surface-muted: #edf1f7;
 
-  --color-ink-950: #111318;
-  --color-ink-900: #1b1e26;
-  --color-ink-700: #374151;
-  --color-ink-600: #4b5563;
-  --color-ink-500: #525c6b;
-  --color-ink-400: #646f80;
-  --color-ink-300: #d1d5de;
-  --color-ink-200: #e6e8ec;
-  --color-ink-100: #f1f3f6;
+  --color-ink-950: #0f172a;
+  --color-ink-900: #1e293b;
+  --color-ink-700: #334155;
+  --color-ink-600: #475569;
+  --color-ink-500: #64748b;
+  --color-ink-400: #6e7d91;
+  --color-ink-300: #cbd5e1;
+  --color-ink-200: #e2e8f0;
+  --color-ink-100: #f1f5f9;
 
-  --color-brand: #111318;
-  --color-brand-hover: #272b36;
-  --color-brand-dark: #090a0d;
-  --color-brand-subtle: #eef0ff;
-  --color-brand-border: #c7d0f8;
-  --color-accent: #312e81;
+  --color-brand: #4f46e5;
+  --color-brand-hover: #4338ca;
+  --color-brand-dark: #3730a3;
+  --color-brand-subtle: #eef2ff;
+  --color-brand-border: #c7d2fe;
+  --color-accent: #4338ca;
 
-  --color-deal: #047857;
+  --color-deal: #059669;
   --color-deal-subtle: #ecfdf5;
   --color-deal-border: #a7f3d0;
 
-  --color-code: #92400e;
-  --color-code-subtle: #fef3c7;
+  --color-code: #b45309;
+  --color-code-subtle: #fffbeb;
   --color-code-border: #fde68a;
 
   --color-alert: #dc2626;
@@ -39,20 +39,19 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* 实心按钮/滑块/遮罩：与「文字深浅」解耦，深色主题下按钮翻成靛蓝，
-     白字与白色滑块在两种主题都成立。实心块一律用 bg-solid，写 bg-ink-950 会在深色主题下翻成浅底白字 */
-  --color-solid: #111318;
-  --color-solid-hover: #272b36;
-  --color-solid-dark: #090a0d;
+  /* 实心按钮/滑块/遮罩：与「文字深浅」解耦，深色与浅色主题都保持清晰对比 */
+  --color-solid: #4f46e5;
+  --color-solid-hover: #4338ca;
+  --color-solid-dark: #3730a3;
   --color-on-solid: #ffffff;
   --color-knob: #ffffff;
-  --color-overlay: rgb(17 19 24 / 0.75);
-  --color-accent-solid: #312e81;
-  --color-deal-solid: #047857;
+  --color-overlay: rgb(15 23 42 / 0.55);
+  --color-accent-solid: #4f46e5;
+  --color-deal-solid: #059669;
   --color-alert-solid: #dc2626;
 
-  --shadow-panel: none;
-  --shadow-drawer: -8px 0 32px rgba(17, 19, 24, 0.08), -1px 0 0 rgba(17, 19, 24, 0.06);
+  --shadow-panel: 0 1px 3px rgb(15 23 42 / 0.05), 0 1px 2px rgb(15 23 42 / 0.03);
+  --shadow-drawer: 0 24px 60px rgb(15 23 42 / 0.18), 0 4px 16px rgb(15 23 42 / 0.08);
 }
 
 /*
@@ -61,51 +60,52 @@
  * 统一由 lib/theme.ts 落到这个属性上——顺带避免安卓 Chrome 的自动深色反相把整站糊成黑底灰框。
  */
 html[data-theme="dark"] {
-  --color-canvas: #0e1015;
-  --color-canvas-subtle: #171a21;
-  --color-surface: #12151b;
-  --color-surface-hover: #1a1e26;
-  --color-surface-muted: #161a21;
+  --color-canvas: #0b0f17;
+  --color-canvas-subtle: #151c28;
+  --color-surface: #111827;
+  --color-surface-hover: #192233;
+  --color-surface-muted: #151e2e;
 
-  --color-ink-950: #f1f4f9;
-  --color-ink-900: #e4e8ef;
-  --color-ink-700: #c2c9d5;
-  --color-ink-600: #a7afbc;
-  --color-ink-500: #949dab;
-  --color-ink-400: #8a93a1;
-  --color-ink-300: #3b404b;
-  --color-ink-200: #2b3038;
-  --color-ink-100: #22262d;
+  --color-ink-950: #f8fafc;
+  --color-ink-900: #e2e8f0;
+  --color-ink-700: #cbd5e1;
+  --color-ink-600: #94a3b8;
+  --color-ink-500: #8594aa;
+  --color-ink-400: #7c8ba1;
+  --color-ink-300: #334155;
+  --color-ink-200: #1e293b;
+  --color-ink-100: #172030;
 
-  --color-brand: #e4e8ef;
-  --color-brand-hover: #ffffff;
-  --color-brand-dark: #ffffff;
-  --color-brand-subtle: #1d2440;
-  --color-brand-border: #37416b;
-  --color-accent: #aab6ff;
-  --color-accent-solid: #4f46e5;
-  --color-deal-solid: #047857;
-  --color-alert-solid: #b91c1c;
+  --color-brand: #818cf8;
+  --color-brand-hover: #a5b4fc;
+  --color-brand-dark: #c7d2fe;
+  --color-brand-subtle: #1e2547;
+  --color-brand-border: #37437a;
+  --color-accent: #818cf8;
+  --color-accent-solid: #6366f1;
+  --color-deal-solid: #059669;
+  --color-alert-solid: #dc2626;
 
-  --color-solid: #4f46e5;
-  --color-solid-hover: #6366f1;
-  --color-solid-dark: #4338ca;
+  --color-solid: #6366f1;
+  --color-solid-hover: #818cf8;
+  --color-solid-dark: #4f46e5;
   --color-knob: #ffffff;
-  --color-overlay: rgb(0 0 0 / 0.72);
+  --color-overlay: rgb(2 6 23 / 0.72);
 
   --color-deal: #34d399;
-  --color-deal-subtle: #08291f;
-  --color-deal-border: #14532d;
+  --color-deal-subtle: #06281e;
+  --color-deal-border: #0f4c3a;
 
   --color-code: #fbbf24;
-  --color-code-subtle: #2b2210;
-  --color-code-border: #4a3812;
+  --color-code-subtle: #2a200d;
+  --color-code-border: #4d3a12;
 
   --color-alert: #f87171;
-  --color-alert-subtle: #2c1416;
-  --color-alert-border: #4c1d1d;
+  --color-alert-subtle: #2c1216;
+  --color-alert-border: #5b1c24;
 
-  --shadow-drawer: -8px 0 32px rgb(0 0 0 / 0.55), -1px 0 0 rgb(255 255 255 / 0.06);
+  --shadow-panel: 0 1px 3px rgb(0 0 0 / 0.35), 0 1px 2px rgb(0 0 0 / 0.22);
+  --shadow-drawer: 0 24px 60px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 
 @layer base {
@@ -118,7 +118,7 @@ html[data-theme="dark"] {
   }
   body {
     margin: 0;
-    background-color: var(--color-surface);
+    background-color: var(--color-canvas);
     color: var(--color-ink-900);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -151,7 +151,8 @@ html[data-theme="dark"] {
 @utility panel {
   background-color: var(--color-surface);
   border: 1px solid var(--color-ink-200);
-  border-radius: 8px;
+  border-radius: 12px;
+  box-shadow: var(--shadow-panel);
 }
 
 @utility drawer-shadow {
@@ -181,26 +182,31 @@ html[data-theme="dark"] {
 .page-title { font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; color: var(--color-ink-950); }
 .channel-nav {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   overflow-x: auto;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--color-ink-200);
+  padding: 10px 24px;
 }
 .channel-nav button {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 42px;
+  min-height: 34px;
   padding: 0 12px;
-  border-bottom: 2px solid transparent;
-  color: var(--color-ink-500);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--color-ink-600);
   font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
-.channel-nav button:hover { color: var(--color-ink-950); background: var(--color-surface-hover); }
+.channel-nav button:hover { color: var(--color-ink-950); background: var(--color-canvas); }
 .channel-nav button[aria-pressed="true"] {
+  background: var(--color-brand-subtle);
+  border-color: var(--color-brand-border);
   color: var(--color-accent);
-  border-bottom-color: var(--color-accent);
   font-weight: 600;
 }
 .feed-controls select, .feed-controls button { min-height: 32px; }
@@ -230,12 +236,12 @@ html[data-theme="dark"] {
 .setup-step[data-done="true"] .setup-step-number { color: var(--color-deal); border-color: var(--color-deal-border); background: var(--color-deal-subtle); }
 @media (min-width: 1024px) {
   .workspace-rail { position: sticky; top: 0; height: 100dvh; overflow-y: auto; }
-  .workspace-content { max-width: 1360px; width: 100%; margin-inline: auto; }
+  .workspace-content { max-width: 1380px; width: 100%; margin-inline: auto; }
 }
 @media (max-width: 639px) {
   .page-heading { padding: 18px 0; gap: 12px; }
-  .channel-nav { padding-inline: 6px; }
-  .channel-nav button { min-height: 40px; padding-inline: 10px; font-size: 12px; }
+  .channel-nav { padding: 8px 12px; gap: 4px; }
+  .channel-nav button { min-height: 36px; padding-inline: 10px; font-size: 12px; }
   .feed-controls select { max-width: 100%; flex: 1 1 120px; }
   .feed-controls .filter-category { flex: 1 1 120px; }
   .feed-controls .filter-category > button { width: 100%; justify-content: space-between; }
@@ -403,7 +409,7 @@ html[data-theme="dark"] {
 .first-visit-notice { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; padding: 5px 24px; border-bottom: 1px solid var(--color-ink-200); background: var(--color-canvas); }
 .notice-dismiss { display: inline-flex; min-width: 32px; min-height: 32px; align-items: center; justify-content: center; border-radius: 6px; color: var(--color-ink-500); }
 .notice-dismiss:hover { background: var(--color-canvas-subtle); color: var(--color-ink-950); }
-.feed-toolbar { position: sticky; top: 0; z-index: 25; background: var(--color-surface); display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 5px 24px; border-bottom: 1px solid var(--color-ink-100); color: var(--color-ink-500); }
+.feed-toolbar { position: sticky; top: 0; z-index: 25; background: color-mix(in srgb, var(--color-surface) 92%, transparent); backdrop-filter: blur(8px); display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 24px; border-bottom: 1px solid var(--color-ink-200); color: var(--color-ink-500); }
 .feed-view-switch { display: inline-flex; min-height: 32px; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--color-ink-200); border-radius: 6px; background: var(--color-surface); }
 .feed-view-switch button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; min-height: 26px; padding: 2px 6px; border-radius: 4px; font-size: 12px; white-space: nowrap; color: var(--color-ink-600); }
 .feed-view-switch button[aria-pressed="true"] { background: var(--color-canvas-subtle); color: var(--color-ink-950); font-weight: 600; box-shadow: inset 0 0 0 1px var(--color-brand-border); }

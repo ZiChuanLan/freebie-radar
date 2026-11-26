@@ -204,13 +204,15 @@ export function CompactRow({
     <div
       onClick={() => onOpen(item)}
       data-read={item.read}
+      data-selected={selected ? "true" : undefined}
       className={
-        "resource-row group grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 border-b border-ink-100 py-3 pr-3 pl-3 transition-colors last:border-b-0 sm:flex sm:items-center sm:gap-x-3 sm:gap-y-0 sm:py-3 sm:pr-5 sm:pl-5 " +
-        (selected ? "bg-surface-hover " : "hover:bg-surface-hover ") +
-        (topPick ? "shadow-[inset_2px_0_0_0_var(--color-deal)] " : "")
+        "resource-row group grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 border-b border-ink-100 py-3.5 pr-3 pl-3 transition-colors last:border-b-0 sm:flex sm:items-center sm:gap-x-3.5 sm:gap-y-0 sm:py-3.5 sm:pr-6 sm:pl-6 " +
+        (selected
+          ? "bg-brand-subtle/60 shadow-[inset_3px_0_0_0_var(--color-accent-solid)] "
+          : "hover:bg-surface-hover " + (topPick ? "shadow-[inset_3px_0_0_0_var(--color-deal)] " : ""))
       }
     >
-      {/* 未读圆点 + 纯数字评分 */}
+      {/* 未读圆点 + 评分胶囊 */}
       <div className="flex shrink-0 items-center gap-2 pt-0.5 sm:pt-0">
         <span
           className={
@@ -221,11 +223,11 @@ export function CompactRow({
         />
         <span
           className={
-            "w-6 text-right font-mono text-[12px] font-semibold tabular-nums " +
+            "inline-flex min-w-[30px] items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[12px] font-semibold tabular-nums " +
             (item.score >= 70
-              ? "text-deal"
+              ? "bg-deal-subtle text-deal"
               : item.score >= 45
-                ? "text-ink-700"
+                ? "bg-canvas text-ink-700"
                 : "text-ink-400")
           }
           title={t("综合评分")}
@@ -279,7 +281,10 @@ export function CompactRow({
         </div>
 
         <div className="row-meta mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px] text-ink-500">
-          <span className="max-w-[45%] truncate font-medium text-ink-700">{name}</span>
+          <span className="inline-flex max-w-[45%] items-center gap-1.5 truncate font-medium text-ink-700">
+            <span className={"h-1.5 w-1.5 shrink-0 rounded-full " + sourceTone(item.source_id)} aria-hidden="true" />
+            <span className="truncate">{name}</span>
+          </span>
           {showCategory && (
             <>
               <MetaSep />
@@ -317,7 +322,7 @@ export function CompactRow({
           <button
             type="button"
             onClick={() => onQuickBlock(item)}
-            className="rounded-md p-2 text-ink-400 transition-colors hover:bg-alert-subtle hover:text-alert sm:p-1.5"
+            className="cursor-pointer rounded-md p-2 text-ink-400 transition-colors hover:bg-alert-subtle hover:text-alert sm:p-1.5"
             title={t("加入屏蔽词 / 屏蔽")}
           >
             <Ban size={14} />
@@ -325,7 +330,7 @@ export function CompactRow({
           <button
             type="button"
             onClick={() => onPatch(item.id, { status: item.status === "ignored" ? "active" : "ignored" })}
-            className="rounded-md p-2 text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-800 sm:p-1.5"
+            className="cursor-pointer rounded-md p-2 text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-800 sm:p-1.5"
             title={item.status === "ignored" ? t("恢复到列表") : t("不想看，从列表移除（可在「已关闭」找回）")}
           >
             {item.status === "ignored" ? <Eye size={14} /> : <EyeOff size={14} />}
@@ -386,6 +391,7 @@ function CoverImage({
 export function ItemCard({
   item,
   sourceName,
+  selected,
   onPatch,
   onOpen,
   onQuickBlock,
@@ -396,6 +402,7 @@ export function ItemCard({
 }: {
   item: Item;
   sourceName: (id: string) => string;
+  selected?: boolean;
   onPatch: (id: number, body: Record<string, unknown>) => void;
   onOpen: (item: Item) => void;
   onQuickBlock: (item: Item) => void;
@@ -417,9 +424,13 @@ export function ItemCard({
   return (
     <article
       onClick={() => onOpen(item)}
+      data-selected={selected ? "true" : undefined}
       className={
-        "panel group flex h-full cursor-pointer flex-col overflow-hidden transition-all hover:border-ink-300 hover:shadow-sm " +
-        (item.read ? "opacity-65 hover:opacity-100" : "")
+        "group flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border bg-surface transition-all duration-150 " +
+        (selected
+          ? "border-brand-border bg-brand-subtle/25 ring-1 ring-brand-border "
+          : "border-ink-200 hover:-translate-y-0.5 hover:border-ink-300 hover:shadow-md ") +
+        (item.read && !selected ? "opacity-75 hover:opacity-100" : "")
       }
     >
       {hasImage && (
@@ -443,8 +454,8 @@ export function ItemCard({
         </div>
       )}
 
-      <div className="flex flex-1 flex-col p-3.5 sm:p-4">
-        <div className="mb-1.5 flex items-start justify-between gap-2">
+      <div className="flex flex-1 flex-col p-4">
+        <div className="mb-2 flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-ink-500">
             <span
               className={
@@ -453,7 +464,10 @@ export function ItemCard({
               }
               title={item.read ? t("已读") : t("未读")}
             />
-            <span className="truncate font-medium text-ink-700">{sourceName(item.source_id)}</span>
+            <span className="inline-flex items-center gap-1.5 truncate font-medium text-ink-700">
+              <span className={"h-1.5 w-1.5 shrink-0 rounded-full " + sourceTone(item.source_id)} aria-hidden="true" />
+              <span className="truncate">{sourceName(item.source_id)}</span>
+            </span>
             {item.category && (
               <>
                 <span aria-hidden="true">·</span>
@@ -606,7 +620,7 @@ export function ItemCard({
   );
 }
 
-/** 右侧滑出详情抽屉（按 Esc 关闭，↑/↓ 可在列表上下切换） */
+/** 居中宽屏双栏详情视图（按 Esc 关闭，↑/↓ 可在列表上下切换） */
 export function ItemDetailDrawer({
   item,
   sourceName,
@@ -673,26 +687,28 @@ export function ItemDetailDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, hasPrev, hasNext, onPrev, onNext]);
 
+  const showPrice = item.kind !== "news" && item.kind !== "info";
+
   return (
-    <div className="backdrop-enter fixed inset-0 z-50 flex justify-end bg-overlay backdrop-blur-[1px]" onClick={onClose}>
+    <div className="backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-overlay p-0 backdrop-blur-[2px] sm:p-5 lg:p-7" onClick={onClose}>
       <aside
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t("资源详情")}
         tabIndex={-1}
-        className="drawer-enter drawer-shadow outline-none flex h-full w-full flex-col border-ink-200 bg-surface sm:max-w-[500px] sm:border-l"
+        className="pop-enter drawer-shadow flex h-full w-full flex-col overflow-hidden bg-surface outline-none sm:h-[min(88dvh,880px)] sm:w-[min(1080px,calc(100vw-40px))] sm:rounded-2xl sm:border sm:border-ink-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* 顶栏 */}
-        <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3 sm:px-5 sm:py-3.5">
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center rounded-lg border border-ink-200 bg-surface">
+        <div className="flex shrink-0 items-center justify-between border-b border-ink-200 bg-surface px-4 py-3 sm:px-6 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex shrink-0 items-center rounded-lg border border-ink-200 bg-surface">
               <button
                 type="button"
                 disabled={!hasPrev}
                 onClick={onPrev}
-                className="-mr-px rounded-l-lg p-1.5 text-ink-600 transition-colors hover:bg-ink-100 hover:text-ink-900 disabled:text-ink-300 disabled:hover:bg-transparent"
+                className="-mr-px cursor-pointer rounded-l-lg p-1.5 text-ink-600 transition-colors hover:bg-ink-100 hover:text-ink-900 disabled:cursor-not-allowed disabled:text-ink-300 disabled:hover:bg-transparent"
                 title={t("上一条 (↑)")}
                 aria-label={t("上一条")}
               >
@@ -702,194 +718,204 @@ export function ItemDetailDrawer({
                 type="button"
                 disabled={!hasNext}
                 onClick={onNext}
-                className="rounded-r-lg border-l border-ink-200 p-1.5 text-ink-600 transition-colors hover:bg-ink-100 hover:text-ink-900 disabled:text-ink-300 disabled:hover:bg-transparent"
+                className="cursor-pointer rounded-r-lg border-l border-ink-200 p-1.5 text-ink-600 transition-colors hover:bg-ink-100 hover:text-ink-900 disabled:cursor-not-allowed disabled:text-ink-300 disabled:hover:bg-transparent"
                 title={t("下一条 (↓)")}
                 aria-label={t("下一条")}
               >
                 <ChevronDown size={16} />
               </button>
             </div>
-            <span className="ml-2 text-[12px] text-ink-500">{sourceName(item.source_id)}</span>
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[12px] font-medium text-ink-600">
+              <span className={"h-2 w-2 shrink-0 rounded-full " + sourceTone(item.source_id)} aria-hidden="true" />
+              <span className="truncate">{sourceName(item.source_id)}</span>
+            </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-500 hover:bg-ink-100 hover:text-ink-900"
+            className="cursor-pointer rounded-lg p-1.5 text-ink-500 transition-colors hover:bg-ink-100 hover:text-ink-900"
             title={t("关闭 (Esc)")}
           >
             <X size={16} />
           </button>
         </div>
 
-        {/* 内容区 */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5">
-          {loading && <p role="status" className="text-[12px] text-ink-500">{t("正在加载完整正文…")}</p>}
-          {error && <div role="alert" className="rounded-lg border border-alert-border bg-alert-subtle p-3 text-[12px] text-alert">{error} <button type="button" onClick={onRetry} className="ml-2 underline">{t("重试")}</button></div>}
-          <CoverImage src={item.image_url} className="aspect-[16/9] w-full rounded-lg border border-ink-100" />
-          <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-            <KindBadge kind={item.kind} category={item.category} />
-            {item.category && (
-              <span className="rounded bg-brand-subtle px-2 py-0.5 font-medium text-accent">
-                {t(categoryLabelForKind(item.category, item.kind))}
+        {/* 桌面双栏详情主体：左主阅读区 + 右操作与元信息侧栏 */}
+        <div className="min-h-0 flex-1 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_320px] lg:overflow-hidden">
+          <div className="min-w-0 space-y-5 px-4 py-5 sm:px-8 sm:py-6 lg:overflow-y-auto">
+            {loading && <p role="status" className="text-[12px] text-ink-500">{t("正在加载完整正文…")}</p>}
+            {error && <div role="alert" className="rounded-lg border border-alert-border bg-alert-subtle p-3 text-[12px] text-alert">{error} <button type="button" onClick={onRetry} className="ml-2 cursor-pointer underline">{t("重试")}</button></div>}
+            <CoverImage src={item.image_url} className="aspect-[16/9] max-h-[340px] w-full rounded-xl border border-ink-100" />
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              <KindBadge kind={item.kind} category={item.category} />
+              {item.category && (
+                <span className="rounded bg-brand-subtle px-2 py-0.5 font-medium text-accent">
+                  {t(categoryLabelForKind(item.category, item.kind))}
+                </span>
+              )}
+              {showPrice && <PriceBadge item={item} />}
+              {showPrice && <ObtainBadge obtain={item.obtain} />}
+              <span className="rounded bg-ink-100 px-2 py-0.5 font-mono text-ink-700">
+                {t("评分")} {Math.round(item.score)}
               </span>
+              {exp && (
+                <span className={"inline-flex items-center gap-1 " + (exp.urgent ? "font-medium text-code" : "text-ink-500")}>
+                  <Clock3 size={11} /> {exp.text}
+                </span>
+              )}
+            </div>
+
+            <h2 className="text-[17px] leading-snug font-semibold text-ink-950 [overflow-wrap:anywhere] lg:text-[22px] lg:leading-[1.3]">{item.title}</h2>
+
+            {item.ai?.reason && (
+              <div
+                className={
+                  "flex items-start gap-2.5 rounded-xl border px-4 py-3 text-[12px] leading-relaxed " +
+                  (item.ai.keep === false
+                    ? "border-ink-200 bg-ink-100/70 text-ink-600"
+                    : "border-deal-border bg-deal-subtle/70 text-deal")
+                }
+              >
+                <Sparkles size={14} className={"mt-0.5 shrink-0 " + (item.ai.keep === false ? "text-ink-500" : "text-deal")} />
+                <span>
+                  <strong>{item.manualClassification ? t("原 AI 说明：") : t("AI 判定：")}</strong>
+                  {!item.manualClassification && (item.ai.keep === false
+                    ? t("低价值/水帖 · ")
+                    : item.kind === "news"
+                      ? t("重要新闻 · ")
+                      : item.kind === "info"
+                        ? t("行业资讯 · ")
+                        : item.kind === "opensource"
+                          ? t("开源项目 · ")
+                          : item.kind === "deal"
+                            ? t("特价好价 · ")
+                            : t("可领取福利 · "))}
+                  {item.ai.reason}
+                </span>
+              </div>
             )}
-            {item.kind !== "news" && item.kind !== "info" && <PriceBadge item={item} />}
-            {item.kind !== "news" && item.kind !== "info" && <ObtainBadge obtain={item.obtain} />}
-            <span className="rounded bg-ink-100 px-2 py-0.5 font-mono text-ink-700">
-              {t("评分")} {Math.round(item.score)}
-            </span>
-            {exp && (
-              <span className={"inline-flex items-center gap-1 " + (exp.urgent ? "font-medium text-code" : "text-ink-500")}>
-                <Clock3 size={11} /> {exp.text}
-              </span>
+
+            {codes.length > 0 && (
+              <div className="rounded-xl border border-code-border bg-code-subtle/70 p-4">
+                <div className="mb-2 text-[12px] font-medium text-code">{t("提取到的兑换码（点击复制）")}</div>
+                <div className="flex flex-wrap gap-2">
+                  {codes.map((code) => (
+                    <CodeChip key={code} code={code} onCopy={onCopyCode} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {item.summary && (
+              <div className="max-w-[72ch]">
+                <div className="mb-1.5 text-[12px] font-medium text-ink-500">{t("摘要")}</div>
+                <p className="text-[13px] leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-700">{item.summary}</p>
+              </div>
+            )}
+
+            {item.content && item.content !== item.summary && (
+              <div className="rounded-xl border border-ink-200 bg-surface-hover p-4 sm:p-5">
+                <div className="mb-2 text-[12px] font-medium text-ink-500">{t("正文快照（原帖被删也能留档）")}</div>
+                <p className="max-w-[72ch] text-[13px] leading-[1.75] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-700">
+                  {item.content}
+                </p>
+              </div>
+            )}
+
+            {item.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {item.tags.map((tag) => (
+                  <span key={tag} className="rounded-md bg-ink-100 px-2 py-0.5 font-mono text-[11px] text-ink-600">
+                    #{tag}
+                  </span>
+                ))}
+              </div>
             )}
           </div>
 
-          <h2 className="text-[17px] leading-snug font-semibold text-ink-950">{item.title}</h2>
-          {onClassificationSave && item.manualClassification !== undefined && !loading && !error && <ItemClassificationEditor key={item.id} item={item} onSave={onClassificationSave} />}
-
-          {item.ai?.reason && (
-            <div
-              className={
-                "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-[12px] " +
-                (item.ai.keep === false
-                  ? "border-ink-200 bg-ink-100/70 text-ink-600"
-                  : "border-deal-border bg-deal-subtle/70 text-deal")
-              }
-            >
-              <Sparkles size={14} className={item.ai.keep === false ? "text-ink-500" : "text-deal"} />
-              <span>
-                <strong>{item.manualClassification ? t("原 AI 说明：") : t("AI 判定：")}</strong>
-                {!item.manualClassification && (item.ai.keep === false
-                  ? t("低价值/水帖 · ")
-                  : item.kind === "news"
-                    ? t("重要新闻 · ")
-                    : item.kind === "info"
-                      ? t("行业资讯 · ")
-                      : item.kind === "opensource"
-                        ? t("开源项目 · ")
-                        : item.kind === "deal"
-                          ? t("特价好价 · ")
-                          : t("可领取福利 · "))}
-                {item.ai.reason}
-              </span>
-            </div>
-          )}
-
-          {codes.length > 0 && (
-            <div className="rounded-lg border border-code-border bg-code-subtle/70 p-3.5">
-              <div className="mb-2 text-[12px] font-medium text-code">{t("提取到的兑换码（点击复制）")}</div>
-              <div className="flex flex-wrap gap-2">
-                {codes.map((code) => (
-                  <CodeChip key={code} code={code} onCopy={onCopyCode} />
-                ))}
+          {/* 右侧操作与元信息侧栏（桌面端独立侧栏，移动端自动排布在正文下方） */}
+          <div className="flex flex-col gap-4 border-t border-ink-200 bg-canvas/70 px-4 py-4 sm:px-6 sm:py-5 lg:overflow-y-auto lg:border-t-0 lg:border-l">
+            <div className="space-y-2">
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                onClick={() => {
+                  if (!item.read) onPatch(item.id, { read: true });
+                }}
+                className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-solid px-4 py-2.5 text-[13px] font-medium text-on-solid transition-colors hover:bg-solid-hover"
+              >
+                {item.kind === "news" || item.kind === "info" ? t("查看原文详情") : t("打开原帖领取")} <ArrowUpRight size={14} />
+              </a>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onPatch(item.id, { starred: !item.starred })}
+                  className={
+                    "inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border px-3 py-2 text-[13px] transition-colors " +
+                    (item.starred
+                      ? "border-code-border bg-code-subtle text-code"
+                      : "border-ink-200 bg-surface text-ink-700 hover:bg-ink-100")
+                  }
+                >
+                  <Star size={14} fill={item.starred ? "currentColor" : "none"} /> {item.starred ? t("已收藏") : t("收藏")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPatch(item.id, { read: !item.read })}
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-ink-200 bg-surface px-3 py-2 text-[13px] text-ink-700 transition-colors hover:bg-ink-100"
+                >
+                  <Eye size={14} /> {item.read ? t("标未读") : t("标已读")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onQuickBlock(item);
+                  }}
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-alert-border bg-alert-subtle px-3 py-2 text-[13px] text-alert transition-colors hover:bg-alert-subtle/80"
+                >
+                  <ShieldAlert size={14} /> {t("屏蔽")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPatch(item.id, { status: "ignored" });
+                    onClose();
+                  }}
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-ink-200 bg-surface px-3 py-2 text-[13px] text-ink-700 transition-colors hover:bg-ink-100"
+                  title={t("单纯不想看，不进屏蔽词")}
+                >
+                  <EyeOff size={14} /> {t("关闭")}
+                </button>
               </div>
             </div>
-          )}
 
-          {item.summary && (
-            <div>
-              <div className="mb-1 text-[12px] font-medium text-ink-500">{t("摘要")}</div>
-              <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink-700">{item.summary}</p>
-            </div>
-          )}
+            <dl className="grid grid-cols-2 gap-3 rounded-xl border border-ink-200 bg-surface p-3.5 text-[12px]">
+              <div>
+                <dt className="text-ink-500">{t("发布时间")}</dt>
+                <dd className="mt-0.5 font-mono tabular-nums text-ink-900">
+                  {item.published_at ? item.published_at.replace("T", " ").slice(0, 19) : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-ink-500">{t("截止时间")}</dt>
+                <dd className="mt-0.5 font-mono tabular-nums text-ink-900">
+                  {item.expires_at ? item.expires_at.replace("T", " ").slice(0, 19) : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-ink-500">{t("收录时间")}</dt>
+                <dd className="mt-0.5 font-mono tabular-nums text-ink-900">{item.first_seen_at.replace("T", " ").slice(0, 19)}</dd>
+              </div>
+              <div>
+                <dt className="text-ink-500">{t("来源 ID")}</dt>
+                <dd className="mt-0.5 truncate font-mono text-ink-700">{item.source_id}</dd>
+              </div>
+            </dl>
 
-          {item.content && item.content !== item.summary && (
-            <div className="rounded-lg border border-ink-200 bg-surface-hover p-3.5">
-              <div className="mb-1.5 text-[12px] font-medium text-ink-500">{t("正文快照（原帖被删也能留档）")}</div>
-              <p className="max-h-[260px] overflow-auto text-[13px] leading-relaxed whitespace-pre-wrap text-ink-700">
-                {item.content}
-              </p>
-            </div>
-          )}
-
-          <dl className="grid grid-cols-2 gap-3 rounded-lg border border-ink-200 bg-surface-hover p-3.5 text-[12px]">
-            <div>
-              <dt className="text-ink-500">{t("发布时间")}</dt>
-              <dd className="mt-0.5 font-mono text-ink-900">
-                {item.published_at ? item.published_at.replace("T", " ").slice(0, 19) : "—"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-ink-500">{t("截止时间")}</dt>
-              <dd className="mt-0.5 font-mono text-ink-900">
-                {item.expires_at ? item.expires_at.replace("T", " ").slice(0, 19) : "—"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-ink-500">{t("收录时间")}</dt>
-              <dd className="mt-0.5 font-mono text-ink-900">{item.first_seen_at.replace("T", " ").slice(0, 19)}</dd>
-            </div>
-            <div>
-              <dt className="text-ink-500">{t("来源 ID")}</dt>
-              <dd className="mt-0.5 truncate font-mono text-ink-700">{item.source_id}</dd>
-            </div>
-          </dl>
-
-          {item.tags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {item.tags.map((tag) => (
-                <span key={tag} className="rounded-md bg-ink-100 px-2 py-0.5 font-mono text-[11px] text-ink-600">
-                  #{tag}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* 底部动作栏 */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-ink-100 bg-surface-hover px-4 py-3 sm:px-5 sm:py-3.5">
-          <a
-            href={item.url}
-            target="_blank"
-            rel="noreferrer noopener"
-            onClick={() => {
-              if (!item.read) onPatch(item.id, { read: true });
-            }}
-            className="inline-flex min-w-full flex-1 items-center justify-center gap-1.5 rounded-lg bg-solid px-4 py-2.5 text-[13px] font-medium text-on-solid transition-colors hover:bg-solid-hover sm:min-w-0 sm:py-2"
-          >
-            {item.kind === "news" || item.kind === "info" ? t("查看原文详情") : t("打开原帖领取")} <ArrowUpRight size={14} />
-          </a>
-          <button
-            type="button"
-            onClick={() => onPatch(item.id, { starred: !item.starred })}
-            className={
-              "inline-flex grow basis-[calc(50%-0.25rem)] items-center justify-center gap-1 rounded-lg border px-3 py-2.5 text-[13px] transition-colors sm:grow-0 sm:basis-auto sm:py-2 " +
-              (item.starred
-                ? "border-code-border bg-code-subtle text-code"
-                : "border-ink-200 bg-surface text-ink-700 hover:bg-ink-100")
-            }
-          >
-            <Star size={14} fill={item.starred ? "currentColor" : "none"} /> {item.starred ? t("已收藏") : t("收藏")}
-          </button>
-          <button
-            type="button"
-            onClick={() => onPatch(item.id, { read: !item.read })}
-            className="inline-flex grow basis-[calc(50%-0.25rem)] items-center justify-center gap-1 rounded-lg border border-ink-200 bg-surface px-3 py-2.5 text-[13px] text-ink-700 hover:bg-ink-100 sm:grow-0 sm:basis-auto sm:py-2"
-          >
-            <Eye size={14} /> {item.read ? t("标未读") : t("标已读")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onQuickBlock(item);
-            }}
-            className="inline-flex grow basis-[calc(50%-0.25rem)] items-center justify-center gap-1 rounded-lg border border-alert-border bg-alert-subtle px-3 py-2.5 text-[13px] text-alert hover:bg-alert-subtle/80 sm:grow-0 sm:basis-auto sm:py-2"
-          >
-            <ShieldAlert size={14} /> {t("屏蔽")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onPatch(item.id, { status: "ignored" });
-              onClose();
-            }}
-            className="inline-flex grow basis-[calc(50%-0.25rem)] items-center justify-center gap-1 rounded-lg border border-ink-200 bg-surface px-3 py-2.5 text-[13px] text-ink-700 hover:bg-ink-100 sm:grow-0 sm:basis-auto sm:py-2"
-            title={t("单纯不想看，不进屏蔽词")}
-          >
-            <EyeOff size={14} /> {t("关闭")}
-          </button>
+            {onClassificationSave && item.manualClassification !== undefined && !loading && !error && <ItemClassificationEditor key={item.id} item={item} onSave={onClassificationSave} />}
+          </div>
         </div>
       </aside>
     </div>
