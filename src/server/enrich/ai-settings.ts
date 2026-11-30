@@ -85,7 +85,7 @@ const DEFAULT_PROMPT = [
   "2. deal（特价好价/拼车/出鸡）：明确的高性价比付费促销、史低折扣（如黑五/周年庆特价 VPS、年付小鸡、Steam 史低、正版软件买断大促），以及明确标价发车的合规拼车合租（如 ChatGPT/Claude/Netflix 家庭组车位）或明确标价出鸡/转让帖。不要因为需要付钱就拦掉好价与发车。",
   "   硬约束：标题出现「N出 / 溢价N出 / 出 / 收 / 转让 / 过户 / 出号 / 车位 / 合租 / 拼团 / 独享车」等交易意图词，且带价格或付费方式时，kind 必须是 deal，不得判 info（「50出zouter」= 50 元转让 zouter，是 deal 不是资讯）。",
   "3. opensource（开源项目）：必须有明确的 GitHub/GitLab 仓库、源码或可部署的自托管工具、MCP/Agent/Docker 项目发布或推荐。纯科技新闻（无开源仓库/源码发布）不得标为 opensource。",
-  "4. news（重要新闻）：仅限央视新闻/中新网/BBC/德国之声等权威新闻媒体的时政要闻、国家政策法规、国务院/部委公告、国际局势、外交峰会与重大民生要闻。来自什么值得买/IT之家/社区的消费导购、电商/品牌八卦或数码资讯不得标为 news（应标 deal 或 info）。",
+  "4. news（重要新闻）：仅限主流权威新闻媒体发布的宏观政策、官方公告、国际动态与重大民生要闻。来自什么值得买/IT之家/社区的消费导购、电商/品牌八卦或数码资讯不得标为 news（应标 deal 或 info）。",
   "5. info（行业资讯）：经济金融宏观、股票/基金/IPO/财报市场动态、科技大厂/芯片/AI 前沿新闻、硬件数码评测与开发者技术周刊/深度指南。",
   "",
   "判 keep=false（同时 kind='noise'）的噪音（真正无价值的才拦截）：",
@@ -358,9 +358,18 @@ async function callOnce(
     });
     const ttfb = Date.now() - t0;
     if (!res.ok) throw new Error("AI HTTP " + res.status + " " + (await res.text()).slice(0, 120));
-    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const data = (await res.json()) as {
+      error?: { message?: string };
+      choices?: { message?: { content?: string; reasoning_content?: string } }[];
+    };
+    if (data.error?.message) throw new Error("AI 服务返回错误：" + data.error.message.slice(0, 120));
     console.log(`${tag} 完成 ${Date.now() - t0}ms（响应头 ${ttfb}ms）`);
-    const content = data.choices?.[0]?.message?.content ?? "";
+    const choice = data.choices?.[0];
+    const content = choice?.message?.content ?? "";
+    if (!content.trim()) {
+      const hint = choice?.message?.reasoning_content ? "（仅返回推理过程无正文）" : "（可能触发上游内容审查或模型未输出）";
+      throw new Error(`AI 返回空内容${hint}`);
+    }
     const jsonText = /\[[\s\S]*\]/.exec(content)?.[0];
     if (!jsonText) throw new Error("AI 未返回 JSON 数组");
     const arr: unknown = JSON.parse(jsonText);
@@ -526,8 +535,10 @@ export async function testAiConnection(draft?: Partial<AiSettings>): Promise<{
     totalBatches: Math.ceil(samples.length / s.batchSize),
   });
   try {
+    let batchErr: string | undefined;
     const map = await reviewItems(samples, s, {
       onBatch: (ev) => {
+        if (ev.error) batchErr = ev.error;
         let kept = 0;
         let rejected = 0;
         const events = [];
@@ -558,8 +569,15 @@ export async function testAiConnection(draft?: Partial<AiSettings>): Promise<{
     });
     const ms = Date.now() - t0;
     if (!map) {
-      finishAiJob(jobId, { error: "模型未返回有效结论" });
-      return { ok: false, ms, model: s.model, results: [], error: "模型未返回有效结论（请检查端点/Key/模型名或超时设置）" };
+      const reason = batchErr ?? "模型未返回有效结论";
+      finishAiJob(jobId, { error: reason });
+      return {
+        ok: false,
+        ms,
+        model: s.model,
+        results: [],
+        error: batchErr ? `${batchErr}（请检查端点/Key/模型名或超时设置）` : "模型未返回有效结论（请检查端点/Key/模型名或超时设置）",
+      };
     }
     finishAiJob(jobId);
     return {
