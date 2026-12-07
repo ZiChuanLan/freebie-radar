@@ -5,6 +5,7 @@ import { all, get, run, tx, dbRevision, type SqlValue } from "./db.ts";
 import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed } from "./security.ts";
 import { reconcileSourceCategory, getSourceHints, getManualClassification } from "./source-settings.ts";
 import { getClassificationSettings, readClassificationAudit, saveClassificationSettings } from "./classification-settings.ts";
+import { buildCategoryMultipliers, reorderByPreference } from "./personalize.ts";
 import { getChannels, getChannelsSnapshot, resetChannels, saveChannels } from "./channels.ts";
 import { DEFAULT_CHANNELS } from "../shared/channels.ts";
 import { contentSignals } from "./enrich/evidence.ts";
@@ -812,6 +813,9 @@ export function registerApi(app: Hono) {
       ? loadUserBlockRules(id.user.id, getUserPushConfig(id.user.id).useGlobalBlocks)
       : loadActiveBlockRules();
     const scope: QueryScope = { userId: id.user?.id ?? null, publicMode: id.siteMode === "public", adminView: id.isAdmin };
+    // P1 个性化重排：只在「登录用户显式带 personal=1」时才算偏好。
+    // 未登录 / 参数缺失 / 其它值一律不碰顺序，与改动前逐条一致。
+    const personal = q.personal === "1" && scope.userId ? buildCategoryMultipliers(scope.userId) : null;
     // 公开站未登录访客：个人收藏/已关闭在 localStorage，前端带 ids 列表来查
     if (scope.publicMode && !scope.userId && q.ids) {
       const ids = q.ids.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
@@ -858,12 +862,13 @@ const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
         limit,
         offset,
       );
+      const ordered = personal ? reorderByPreference(rows, personal, (row) => row) : rows;
       return c.json({
         total: rawTotal,
         limit,
         offset,
         items: applyUserStates(
-          rows.map((r) => {
+          ordered.map((r) => {
             const hit = includeBlocked ? matchBlockRules(r, rules) : null;
             return { ...shape(r, subKeywords, hit ? hit.pattern : null), dupCount: 1 };
           }),
@@ -896,13 +901,15 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     const extraMerged = candidates.length - representatives.length;
     const total = Math.max(representatives.length, rawTotal - extraMerged);
     const page = representatives.slice(offset, offset + limit);
+    // 重排只作用于这一页最终结果（≤ limit），不参与 SQL 召回，也不改 total 与分页语义
+    const orderedPage = personal ? reorderByPreference(page, personal, (entry) => entry.row) : page;
 
     return c.json({
       total,
       limit,
       offset,
       items: applyUserStates(
-        page.map(({ row: r, dupCount }) => {
+        orderedPage.map(({ row: r, dupCount }) => {
           const hit = includeBlocked ? matchBlockRules(r, rules) : null;
           return {
             ...shape(r, subKeywords, hit ? hit.pattern : null),

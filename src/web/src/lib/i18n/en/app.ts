@@ -190,6 +190,8 @@ export const EN_APP: Record<string, string> = {
   "未读": "Unread",
   "展开或收起每条资源的 AI 摘要，不影响筛选结果": "Expand or collapse the AI summary for each item; filters are unaffected",
   "显示摘要": "Show summary",
+  "个性化排序（实验）": "Personalized ranking (experimental)",
+  "按你的收藏与打开记录微调顺序（实验，只影响本机）": "Fine-tune the order from your stars and opened items (experimental, local only)",
   "把当前列表里的未读条目一次性标为已读": "Mark every unread item in the current list as read",
   "标已读": "Mark read",
   "重置 ({n})": "Reset ({n})",
