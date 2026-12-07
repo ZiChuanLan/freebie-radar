@@ -327,36 +327,54 @@ test("API：登录用户无行为时 personal=1 与默认逐条一致；未登�
   assert.deepEqual(anonymousPlain, anonymousDefault);
 });
 
-test("API：有偏好时 personal=1 才改变顺序，且不改条数与分页语义", async () => {
+/** 有偏好（game）但分数更低（95 vs 100）的用户：只有 sort=score 时个性化才可能翻盘 */
+function buildPreferenceUser(prefix: string) {
   const userId = makeUser();
   const headers = sessionHeaders(userId);
-  const scope = "category=api-sort-game,api-sort-ai";
-  const gameCat = "api-sort-game";
-  const aiCat = "api-sort-ai";
-  // game 分数高但更旧；ai 分数低但更新 —— 默认 sort=newest 时 ai 在前
-  const game = makeItems(gameCat, 12, 100, 10);
-  const ai = makeItems(aiCat, 12, 10, 1);
+  const gameCat = `${prefix}-game`;
+  const aiCat = `${prefix}-ai`;
+  const game = makeItems(gameCat, 12, 95, 10);
+  const ai = makeItems(aiCat, 12, 100, 1);
   pushLog(userId, [...game, ...ai]);
   setState(userId, game[0]!, { starred: true });
   for (const id of game.slice(1)) setState(userId, id, { read: true });
   for (const id of ai) setState(userId, id, { read: true });
+  return { headers, game, ai, scope: `category=${gameCat},${aiCat}` };
+}
 
-  const plain = await itemIds(`/api/items?limit=50&merge=0&${scope}`, headers);
-  const personal = await itemIds(`/api/items?limit=50&merge=0&personal=1&${scope}`, headers);
-  assert.deepEqual(plain, [...ai, ...game], "默认顺序应按发布时间：更新的 ai 在前");
-  assert.deepEqual(personal, [...game, ...ai], "偏好的分类应整体前移");
+test("API：非按分数排序下 personal=1 与不带参数逐条一致", async () => {
+  const { headers, scope } = buildPreferenceUser("api-noscore");
+  for (const sort of [undefined, "newest", "oldest", "expiring", "price_asc"] as const) {
+    const suffix = sort ? `&sort=${sort}` : "";
+    const plain = await itemIds(`/api/items?limit=50&merge=0${suffix}&${scope}`, headers);
+    const personal = await itemIds(`/api/items?limit=50&merge=0${suffix}&personal=1&${scope}`, headers);
+    assert.deepEqual(personal, plain, `${sort ?? "默认"} 视图下 personal=1 不能改变任何顺序`);
+  }
+  // 合并路径同理：非 score 时不得重排这一页
+  const mergedPlain = await itemIds(`/api/items?limit=50&sort=newest&${scope}`, headers);
+  const mergedPersonal = await itemIds(`/api/items?limit=50&sort=newest&personal=1&${scope}`, headers);
+  assert.deepEqual(mergedPersonal, mergedPlain);
+});
+
+test("API：sort=score 时 personal=1 生效，且不改条数与分页语义", async () => {
+  const { headers, game, ai, scope } = buildPreferenceUser("api-score");
+
+  const plain = await itemIds(`/api/items?limit=50&merge=0&sort=score&${scope}`, headers);
+  const personal = await itemIds(`/api/items?limit=50&merge=0&sort=score&personal=1&${scope}`, headers);
+  assert.deepEqual(plain, [...ai, ...game], "纯按分数时 ai(100) 在 game(95) 之前");
+  assert.deepEqual(personal, [...game, ...ai], "个性化后偏好分类整体前移");
   assert.equal(personal.length, plain.length, "重排不能丢条目");
   assert.deepEqual(personal.slice().sort((a, b) => a - b), plain.slice().sort((a, b) => a - b));
 
-  const page = await app.request(`/api/items?limit=5&merge=0&personal=1&${scope}`, { headers });
+  const page = await app.request(`/api/items?limit=5&merge=0&sort=score&personal=1&${scope}`, { headers });
   const body = (await page.json()) as { total: number; limit: number; offset: number; items: unknown[] };
   assert.equal(body.limit, 5);
   assert.equal(body.offset, 0);
   assert.equal(body.items.length, 5, "重排只作用于这一页，不改变 limit");
   assert.equal(body.total, 24, "total 仍然是召回总数，不受重排影响");
 
-  const mergedPlain = await itemIds(`/api/items?limit=50&${scope}`, headers);
-  const mergedPersonal = await itemIds(`/api/items?limit=50&personal=1&${scope}`, headers);
-  assert.equal(mergedPlain[0], ai[0], "默认合并路径首条是最新的 ai");
+  const mergedPlain = await itemIds(`/api/items?limit=50&sort=score&${scope}`, headers);
+  const mergedPersonal = await itemIds(`/api/items?limit=50&sort=score&personal=1&${scope}`, headers);
+  assert.equal(mergedPlain[0], ai[0], "合并路径纯按分数时首条是 ai");
   assert.equal(mergedPersonal[0], game[0], "合并路径同样要应用个性化重排");
 });

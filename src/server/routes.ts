@@ -813,9 +813,12 @@ export function registerApi(app: Hono) {
       ? loadUserBlockRules(id.user.id, getUserPushConfig(id.user.id).useGlobalBlocks)
       : loadActiveBlockRules();
     const scope: QueryScope = { userId: id.user?.id ?? null, publicMode: id.siteMode === "public", adminView: id.isAdmin };
-    // P1 个性化重排：只在「登录用户显式带 personal=1」时才算偏好。
-    // 未登录 / 参数缺失 / 其它值一律不碰顺序，与改动前逐条一致。
-    const personal = q.personal === "1" && scope.userId ? buildCategoryMultipliers(scope.userId) : null;
+    // 有效排序要在频道默认值补齐之后才算得准（preset 可能给默认 sort），不能只读 q.sort 的裸值。
+    // 个性化重排只在「按分数」视图生效：newest / oldest / expiring / price_asc 一律与改动前逐条一致。
+    const effectiveSort = applyChannelQuery(q, getChannels()).sort ?? "newest";
+    const personal = q.personal === "1" && effectiveSort === "score" && scope.userId
+      ? buildCategoryMultipliers(scope.userId)
+      : null;
     // 公开站未登录访客：个人收藏/已关闭在 localStorage，前端带 ids 列表来查
     if (scope.publicMode && !scope.userId && q.ids) {
       const ids = q.ids.split(",").map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
@@ -852,7 +855,7 @@ const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
       params.push(...params.slice());
     }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const order = SORTS[q.sort ?? "newest"] ?? SORTS.newest;
+    const order = SORTS[effectiveSort] ?? SORTS.newest;
     const rawTotal = get<{ n: number }>(`SELECT COUNT(*) AS n FROM items ${clause}`, ...params)?.n ?? 0;
 
     if (!merge) {
