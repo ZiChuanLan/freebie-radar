@@ -1,0 +1,116 @@
+# 性能与排障
+
+> 这份文档回答两个问题：**列表接口为什么曾经要几十秒**，以及**下次再变慢时怎么在 5 分钟内定位**。
+> 它不是基准测试报告 —— 所有数字都来自「19522 条 items、26 分类 × 5 kind、摘要按 RSS 实际长度（平均 603 字符）」的本地库。
+
+## 1. 成本模型（先记住这一条）
+
+一次列表请求的成本，取决于四个相乘的东西：
+
+```
+耗时 ≈ 扫描遍数 × 行数 × 屏蔽词条数 × 单条文本长度
+```
+
+行数是 2 万，屏蔽词通常十几条，摘要 600~1200 字符 —— 于是**扫描遍数**就是唯一能靠代码改动的杠杆。
+`/api/items` 在事故里扫了 4 遍（计数两遍 + 取数两遍），`/api/stats` 又扫 5 遍，
+而 `/rss.xml`（0.29s）只扫 1 遍、还只读摘要前 1200 字符 —— 这就是「同一个进程，一个接口 40s、另一个 0.29s」的原因：
+**不是全局过载，是特定路径把事件循环占住了。**
+
+## 2. 已经修掉的
+
+### 2.1 v48：`deleted_at` 的部分索引
+
+v46 给 `items` 加了 `deleted_at` 之后，所有列表查询都带 `items.deleted_at IS NULL`，
+但索引里没有这一列，于是「扫索引数一下」退化成「逐行回表看这一列」：
+
+| 查询 | 加索引前 | 加索引后 |
+|---|---|---|
+| `COUNT(*) WHERE status='active' AND deleted_at IS NULL`（2 万行） | 27.8ms | 0.3ms |
+| `/api/stats` 的 `GROUP BY category` | 28.4ms | 0.7ms |
+| 生产给的 `WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1` | `SCAN items` | `SCAN items USING INDEX idx_items_live_id` |
+
+五个索引全部是**部分索引**（`WHERE deleted_at IS NULL`），理由是：软删行永远不进列表，
+把它们排除在索引之外以后，索引条目数 = 可见条目数，2 万行与 20 万行两种规模都成立；
+而且查询条件与索引的 `WHERE` 逐字相同，SQLite 不需要 `ANALYZE` 就能用上（谓词蕴含是语法层面的）。
+
+### 2.2 合并视图的计数只扫一遍
+
+旧写法把「代表条目」的子查询塞进外层 `WHERE` 再 `COUNT(*)`，SQLite 必须扫两遍
+（外层扫一遍、窗口函数再扫一遍），而列表查询又把这两遍各跑一次 = 一次请求 4 遍全表过滤。
+现在计数直接数分组：
+
+```sql
+SELECT COUNT(*) FROM (
+  SELECT CASE WHEN LENGTH(CAST(title_key AS BLOB)) >= 6 THEN 1 ELSE 0 END AS keyed,
+         ROW_NUMBER() OVER (PARTITION BY title_key, <时间桶> ORDER BY score DESC, id) AS rn
+    FROM items WHERE <全部过滤>
+) WHERE keyed = 0 OR rn = 1
+```
+
+等价性：可合并行的 `title_key` 长度都 ≥ 6，长度相同才可能相同，所以「只对 keyOk 行分组」
+与「对全部行分组」得到的分组完全一致；`keyed = 0` 覆盖「标题太短/为空，不参与合并」那批。
+实测 19522 行：107.6ms → 44.8ms，结果逐条相同（14531）。
+
+### 2.3 聚类候选池的谓词
+
+`WHERE kind IS ? AND category IS ?` 这种「列 IS 绑定参数」SQLite 用不上索引（参数可能为 NULL，
+规划期定不下来），于是每一组候选池都要顺着时间轴把所有 active 条目扫一遍。
+拆成「值是 NULL 用 `IS NULL`，否则用 `=`」之后，130 组全量冷建：**514ms → 8ms**。
+
+## 3. 怎么观测（默认全关）
+
+```bash
+# 慢在哪条 SQL
+SLOW_QUERY_MS=200 pnpm dev
+
+# 主线程被占住多少毫秒、当时在处理什么请求
+EVENT_LOOP_LAG_MS=1000 pnpm dev
+```
+
+两个开关的判据不一样，别混：
+
+| 看到什么 | 说明 | 下一步 |
+|---|---|---|
+| `[slow-sql] 812ms (prepare 0 / exec 812) op=get params=62 :: SELECT COUNT(*) …` | 单条 SQL 慢 | 看 `EXPLAIN QUERY PLAN`，找索引或改写 |
+| `[event-loop] 主线程被占用 3400ms，阻塞结束时仍在处理 /api/ai/reclassify`，同时 slow-sql 里**没有**对应记录 | 慢在同步 JS（正则扫全表 / 大批量分类 / 大事务），索引救不了 | 改分批 + 让出事件循环，见第 4 节 |
+
+`/health` 超时但 `/rss.xml` 正常，就是第二种：请求排在一条长同步任务后面。
+
+## 4. 仍然存在的同步阻塞候选（未在本轮重构）
+
+按「会不会在 2 万条规模上占住主线程几十秒」排序：
+
+| 位置 | 形态 | 量级判断 |
+|---|---|---|
+| `POST /api/ai/reclassify`（`routes.ts`） | 一个请求里 `for (0..40)` 批次连续跑 `reclassifyStoredItems`，每批 500 行、每行 `SUBSTR(content,1,12000)` 走完整套规则分类 | **最可能几十秒**：2 万行 = 40 批 × 500 行 × 12KB 正则，中间没有 `await` |
+| `POST /api/admin/classification/audit` | 后台批次，批间让出事件循环 | 单批 500 行，约 0.3~1s；不阻塞但会拉高延迟 |
+| `blockRuleStats()`（`/api/block-rules`） | 把全部 active 条目拉进 JS，跑「规则数 × 条目数」次正则/子串匹配 | 30 条规则 × 2 万行 ≈ 每秒几万次匹配；按 `dbRevision` 缓存，但采集器一写库就失效 |
+| `ensureBlockedItemsBackfill()`（启动） | 全表跑正则规则、写 `blocked_items` | 启动期几秒；空表 + 有正则规则时会 `await` 再 listen |
+| 采集批处理（`collectors/*`） | 单源串行、每源一个事务 | 单轮 1~5 秒（见 [timing.md](timing.md)），偶发大源会到十几秒 |
+| `retention.runCleanup`（启动 + 每 12 小时） | 多条 `DELETE`，含「用户关闭」的软删判定 | 2 万行量级是百毫秒级；行数上一个数量级前不用管 |
+| 聚类索引冷建（`warmClusterCache` / `createClusterScope`） | 启动预热 + 5 分钟 TTL 过期后首次请求补建 | 130 组 × 8ms ≈ 1s（谓词修好后）；`kind IS ?` 时期是 514ms |
+
+## 5. 还没解决的那一块：屏蔽词下推
+
+`blockRuleWhere()` 给每条关键词规则生成一个
+`LOWER(title || ' ' || COALESCE(summary,'')) NOT LIKE '%词%'`，每一行都要为每条规则重算一次。
+
+实测（16 条规则、摘要 603 字符、19522 行，单遍计数）：
+
+| 写法 | 耗时 |
+|---|---|
+| 现状（每条规则一个 `NOT LIKE`） | 962ms |
+| 去掉冗余的 `LOWER()`（SQLite 的 `LIKE` 本身对 ASCII 不分大小写） | 891ms |
+| 预先把小写文本存成一列（`search_blob`），规则直接扫这一列 | 396ms |
+| 只扫标题（不参与摘要匹配） | 96ms |
+| 无屏蔽词 | 0.3ms |
+
+也就是说：**规则数 × 摘要长度决定了下限**，索引帮不上忙（`%词%` 用不了 B-tree）。
+三条可选路线，按代价排序：
+
+1. **规则只匹配标题**（96ms，2 万行/16 规则）—— 语义变化，需要产品确认；
+2. **预计算 `search_blob` 列**（396ms）—— 语义不变，但要么重建表（STORED 生成列不支持 `ALTER TABLE ADD COLUMN`），
+   要么挂触发器维护，写路径变慢、还得回填历史行；
+3. **FTS5 trigram 索引**（理论上是索引级）—— 语义不变、最快，但要新增虚拟表 + 触发器 + 迁移，工作量最大。
+
+在此之前，**先减少扫描遍数**比换写法更划算：`/api/stats` 目前仍为 4~5 个聚合各扫一遍全表。

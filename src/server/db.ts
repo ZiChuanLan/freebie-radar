@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { config } from "./config.ts";
+import { noteQuery, slowQueryEnabled } from "./slowlog.ts";
 
 let db: DatabaseSync | null = null;
 let dbGeneration = 0;
@@ -1393,16 +1394,33 @@ export function dbRevision(): string {
 
 export type SqlValue = string | number | bigint | null | Uint8Array;
 
+/**
+ * 三个查询入口都走 `prepareAndRun`：只有配了 `SLOW_QUERY_MS` 才计时，
+ * 关着的时候就是 `getDb().prepare(sql).xxx(...params)` 本身，没有额外分支开销（见 slowlog.ts）。
+ * 计时分开记 prepare / exec —— node:sqlite 没有语句缓存，`/api/items` 那条拼出来的 SQL 有 9KB，
+ * 如果慢在 prepare，「加索引」就是错的解法。
+ */
+function prepareAndRun<T>(op: "all" | "get" | "run", sql: string, params: SqlValue[], exec: (stmt: ReturnType<DatabaseSync["prepare"]>) => T): T {
+  if (!slowQueryEnabled) return exec(getDb().prepare(sql));
+  const t0 = performance.now();
+  const stmt = getDb().prepare(sql);
+  const t1 = performance.now();
+  try {
+    return exec(stmt);
+  } finally {
+    noteQuery(op, sql, params.length, t1 - t0, performance.now() - t1);
+  }
+}
+
 export function all<T>(sql: string, ...params: SqlValue[]): T[] {
-  return getDb().prepare(sql).all(...params) as T[];
+  return prepareAndRun("all", sql, params, (stmt) => stmt.all(...params) as T[]);
 }
 
 export function get<T>(sql: string, ...params: SqlValue[]): T | undefined {
-  return getDb().prepare(sql).get(...params) as T | undefined;
+  return prepareAndRun("get", sql, params, (stmt) => stmt.get(...params) as T | undefined);
 }
-
 export function run(sql: string, ...params: SqlValue[]) {
-  return getDb().prepare(sql).run(...params);
+  return prepareAndRun("run", sql, params, (stmt) => stmt.run(...params));
 }
 
 /**

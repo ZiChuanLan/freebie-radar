@@ -26,6 +26,7 @@ import { reconcileFixedSourceCategories } from "./source-settings.ts";
 import { refreshTitleAliasMap } from "./enrich/alias.ts";
 import { getSiteFeedToken, loginRequiredIgnoredReason, loginWallActive, siteFeedTokenSource } from "./login-wall.ts";
 import { redactLogLine } from "./log-redact.ts";
+import { setCurrentRequest, slowLogConfig, startEventLoopMonitor } from "./slowlog.ts";
 
 migrate();
 ensureSources();
@@ -78,8 +79,27 @@ app.get("/health", async (c) => {
   });
 });
 
-registerApi(app);
+/**
+ * 排障开关（默认全关，见 slowlog.ts）：
+ *   SLOW_QUERY_MS=200      打印超过 200ms 的语句（prepare / exec 分开记）
+ *   EVENT_LOOP_LAG_MS=1000 定时器迟到 ≥1s 时打印「主线程被占用多少毫秒 + 当时在处理哪个请求」
+ * 两个都关时这里只剩两个数字比较，行为与没有这段代码一致。
+ */
+const slowLog = slowLogConfig();
+if (slowLog.lagThresholdMs > 0) {
+  app.use("/api/*", async (c, next) => {
+    setCurrentRequest(c.req.path);
+    try {
+      await next();
+    } finally {
+      setCurrentRequest(null);
+    }
+  });
+  startEventLoopMonitor();
+  console.warn(`[slowlog] 已开启：慢 SQL ≥${slowLog.slowQueryMs}ms、事件循环阻塞 ≥${slowLog.lagThresholdMs}ms 会打到 stderr`);
+}
 
+registerApi(app);
 // Hono 的 serveStatic 的 root/path 都相对 process.cwd()，传绝对路径会拼出错误路径；
 // 另外带 hash 的 assets 应该长缓存，index.html 必须 no-store，否则发版后用户会拿到旧 HTML 白屏。
 const webDistAbs = fileURLToPath(new URL("../../dist/web", import.meta.url));
