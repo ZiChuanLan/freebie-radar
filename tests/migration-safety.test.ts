@@ -475,7 +475,15 @@ test("R3-P1-1：uv=45 且 items 缺 deleted_at 的库，启动两次都能自愈
   const scratch = useFileDb("r3-p1-1-deleted-at");
   try {
     db.migrate();
+    // 把一个「已经是 v47+」的库降级成 uv=45 且缺 deleted_at 的形态。
+    // v48 的部分索引全部建立在 deleted_at 上，列被 DROP 时 SQLite 会连带报错
+    // （error in index … after drop column），所以要先拆索引 —— 真正的 uv=45 库本来就没有这些索引。
     db.run("DROP INDEX IF EXISTS idx_items_deleted");
+    db.run("DROP INDEX IF EXISTS idx_items_active_time");
+    db.run("DROP INDEX IF EXISTS idx_items_active_score");
+    db.run("DROP INDEX IF EXISTS idx_items_active_category");
+    db.run("DROP INDEX IF EXISTS idx_items_active_group_time");
+    db.run("DROP INDEX IF EXISTS idx_items_live_id");
     db.run("ALTER TABLE items DROP COLUMN deleted_at");
     db.run("PRAGMA user_version = 45");
     assert.ok(!columnsOf("items").includes("deleted_at"), "前置条件：items.deleted_at 缺失");

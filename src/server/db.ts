@@ -754,6 +754,49 @@ const MIGRATIONS: MigrationEntry[] = [
      起不来。v47 就是那个前向出口：迁移体与 v43 共用 repairItemsBehaviorColumns（幂等，已存在则只删旧索引）。
      对 v42~v45 及更老的库没有影响：它们本来就会在 v43/v44/v45 里补到这一列，v47 再跑一次是空操作。 */
   guarded((conn) => repairItemsBehaviorColumns(conn)),
+  /**
+   * v48：列表读路径的部分索引（`deleted_at IS NULL` 的组合）。
+   *
+   * 为什么需要（v1.7.0 上线事故）：v46 给 items 加了 deleted_at，v46/v47 只建了
+   * `idx_items_deleted ON items(deleted_at) WHERE deleted_at IS NOT NULL` —— 那是给「回收站」
+   * 和 retention 用的，对**列表**毫无帮助：列表中每一条查询都带 `deleted_at IS NULL`，
+   * 而现有索引里没有 deleted_at 这一列，于是
+   *
+   *   SELECT COUNT(*) FROM items WHERE status='active' AND deleted_at IS NULL
+   *
+   * 从「扫一遍索引就数完」（COVERING，实测 0.3ms）退化成「逐行回表取 deleted_at」
+   * （实测 27.8ms，2 万行；20 万行时是同比例放大，因为回表次数随行数线性增长）。
+   * 排序查询 `ORDER BY COALESCE(published_at, first_seen_at) DESC` 也失去了「顺着索引读、
+   * 拿到 LIMIT 就停」的能力。
+   *
+   * 为什么用**部分索引**（`WHERE deleted_at IS NULL`）而不是在普通索引末尾加一列：
+   *   1. 软删的行永远是少数（本次故障库里 0 条），它们根本不需要出现在列表索引里；
+   *      部分索引把「不可见的行」整体排除在索引之外，索引体积只随可见条目增长，
+   *      所以 2 万行与 20 万行两种规模下，「列表要扫的索引条目数」都等于可见条目数。
+   *   2. 查询条件与索引的 WHERE 逐字相同，SQLite 一定会把它当作可用索引（不需要统计信息
+   *      也能用：谓词蕴含关系是语法层面的，不依赖 sqlite_stat1）。
+   *   3. 写入成本可控：`deleted_at IS NULL` 的行本来就在普通索引里；部分索引少维护了软删行。
+   *      代价是「软删/恢复」时会同时在两个部分索引里插入/删除条目 —— 那是一次性的管理动作。
+   *
+   * 索引清单与它覆盖的查询：
+   *   idx_items_active_time        (status, COALESCE(published_at, first_seen_at) DESC)
+   *        → sort=newest / oldest、集群池、日报选条：WHERE status=? AND deleted_at IS NULL ORDER BY …
+   *   idx_items_active_score       (status, score DESC)
+   *        → sort=score：每条都要按分数取前 N
+   *   idx_items_active_category    (status, category)
+   *        → /api/stats 的 GROUP BY category（索引内完成分组与计数，不回表）
+   *   idx_items_active_group_time  (status, kind, category, COALESCE(published_at, first_seen_at) DESC)
+   *        → 跨源聚类的候选池：WHERE status=? AND kind=? AND category=? ORDER BY 时间 DESC LIMIT 150
+   *   idx_items_live_id            (id) WHERE deleted_at IS NULL
+   *        → 「活着的行按 id 倒序取前 N」：production 给的 EXPLAIN 就是它
+   *          （SELECT * FROM items WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1 → SCAN items）。
+   *          这条形态出现在管理端的分批重整（ai-admin 的 ORDER BY id DESC LIMIT ?）里；
+   *          只建 id 一列的部分索引就能让 SQLite 顺着索引取活行，软删行完全不进扫描。
+   *
+   * 迁移体是独立的索引函数（幂等，`CREATE INDEX IF NOT EXISTS`），不 ALTER 表：
+   * 测试会把 PRAGMA user_version 回拨后重放整条迁移链，重放时只会空转。
+   */
+  guarded(repairItemsReadPathIndexes),
 ];
 
 /**
@@ -954,6 +997,34 @@ function repairItemsSoftDeleteColumn(conn: DatabaseSync): void {
   conn.exec("CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at) WHERE deleted_at IS NOT NULL");
 }
 
+/**
+ * items 的列表读路径索引（v48）。
+ *
+ * 全部是**部分索引**（`WHERE deleted_at IS NULL`）：软删行不进列表索引，
+ * 索引条目数 = 可见条目数，所以在 2 万行与 20 万行两种规模下，读到的东西同样多。
+ * 列顺序都按「等值列在前、排序列在后」，这样同一条语句既能走索引定位也能顺着索引排序，
+ * 不需要 `USE TEMP B-TREE FOR ORDER BY`。
+ *
+ * 幂等：只做 `CREATE INDEX IF NOT EXISTS`，重放（测试会回拨 user_version）只会空转。
+ * 单独建函数而不是写进迁移字符串，是为了让 v48 的迁移体和「结构自检」共用同一份 DDL。
+ */
+export function repairItemsReadPathIndexes(conn: DatabaseSync): void {
+  // 列表主路径：sort=newest / oldest、集群候选池、日报选条
+  conn.exec(
+    "CREATE INDEX IF NOT EXISTS idx_items_active_time ON items(status, COALESCE(published_at, first_seen_at) DESC) WHERE deleted_at IS NULL",
+  );
+  // sort=score：所有频道默认都按分数取前 N
+  conn.exec("CREATE INDEX IF NOT EXISTS idx_items_active_score ON items(status, score DESC) WHERE deleted_at IS NULL");
+  // /api/stats 的 GROUP BY category：索引内分组 + 计数，不回表
+  conn.exec("CREATE INDEX IF NOT EXISTS idx_items_active_category ON items(status, category) WHERE deleted_at IS NULL");
+  // 跨源聚类候选池：WHERE kind=? AND category=? ORDER BY 时间 DESC LIMIT 150
+  conn.exec(
+    "CREATE INDEX IF NOT EXISTS idx_items_active_group_time ON items(status, kind, category, COALESCE(published_at, first_seen_at) DESC) WHERE deleted_at IS NULL",
+  );
+  // 「活着的行按 id 倒序取前 N」：管理端分批重整 / retention 预览，也是生产给的 EXPLAIN 那条形态
+  conn.exec("CREATE INDEX IF NOT EXISTS idx_items_live_id ON items(id) WHERE deleted_at IS NULL");
+}
+
 /** items.liked —— 自建站点赞信号（v42；v44 补列时也走这里）。 */
 function repairItemsLikedColumn(conn: DatabaseSync): void {
   if (!tableColumns(conn, "items").includes("liked")) {
@@ -1040,6 +1111,9 @@ function structureRepairMigration(conn: DatabaseSync): void {
   repairItemsLikedColumn(conn);
   repairItemsBehaviorColumns(conn);
   repairItemsSoftDeleteColumn(conn);
+  // v48 的读路径索引也在这里补一次：索引缺失不会让查询报错，只会悄悄退化成全表扫，
+  // 「版本号到了、索引没到」这种半成品必须能自愈，否则用户只会觉得「升级后一直很慢」。
+  repairItemsReadPathIndexes(conn);
 }
 
 /**
