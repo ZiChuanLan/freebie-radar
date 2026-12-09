@@ -349,6 +349,54 @@ CPU 峰值只有 42.88%」。光看总耗时只能猜，所以 `FEED_TIMING=1` �
 「240 行 × 40 列序列化很贵」这个猜测不成立；`sql` 才是大头，第一次请求另外还有 ~140ms
 在**处理函数之外**（进程内第一次请求的 JIT / 中间件初始化），第二次起回到 5-7ms。
 
+#### 2.11 列表外查询补谓词 + 代表集复用（v1.7.1 收尾）
+
+两个独立的问题，一次改完：
+
+**① 主列表 SELECT 143-145ms（RN）：索引早就有了，查询没给它条件。**
+
+v48 建的 `idx_items_active_time` 是
+`(status, COALESCE(published_at, first_seen_at) DESC) WHERE deleted_at IS NULL`，
+完全对得上列表的 `ORDER BY COALESCE(published_at, first_seen_at) DESC`。
+但合并视图的外查询只写 `id IN (SELECT id FROM radar_list_reps)` —— 最左前缀 `status` 没有等值条件，
+规划器用不上它，只能把 1.4 万行全取出来算表达式再全排序：
+
+```sql
+-- 改前
+SELECT … FROM items WHERE id IN (SELECT id FROM radar_list_reps)
+  ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 240
+-- SEARCH items USING INTEGER PRIMARY KEY (rowid=?) + USE TEMP B-TREE FOR ORDER BY   46.9ms
+
+-- 改后（代表集本来就是 active + 未软删的子集，补谓词语义完全等价）
+SELECT … FROM items WHERE status = 'active' AND deleted_at IS NULL
+  AND id IN (SELECT id FROM radar_list_reps)
+  ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 240
+-- SEARCH items USING INDEX idx_items_active_time (status=?)                      0.8ms
+```
+
+**没有新增 `sort_at` 生成列，也没有新建索引**：它们会是 `idx_items_active_time` 的重复副本，
+白白多一份写放大和一次迁移风险。缺的一直是谓词，不是列。
+补谓词只在「内层确实只装 active + 未软删」时做（`feedOuterWhere`）：`status=all`、
+管理员的待复核/已关闭视图里代表集含非 active 行，补上去会把它们错杀。
+
+**② `INSERT INTO radar_list_reps` 93-119ms（RN）：同一份数据每请求重算一遍。**
+
+代表集只依赖「过滤条件 + 数据版本」，与 `limit` / `offset` / `sort` 无关。
+现在用 `dbRevision()|分组表达式|过滤条件|参数` 当签名，签名没变直接复用临时表（0 次写入），
+数据一变（任何主库写入都会推高 `dbRevision`）自动重建。
+
+本机实测（20555 行 / 108 组合 / page cache 热 / **开发机单核约为 RN 的 3-4 倍**）：
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| 主列表 SELECT | 46.9ms | **0.8ms** |
+| `[feed] sql_ms`（首次，含建 reps） | 72ms | **20ms** |
+| `[feed] sql_ms`（复用命中） | 72ms | **4-5ms** |
+| `changes`（临时表写入行数） | 8604 | **0（复用）** |
+
+换算到 RN 只能估：主列表那一条按 47 → 0.8 的比例是数量级改善，不受单核差影响；
+reps 重建在 RN 上是 93-119ms，复用后归零——**这两条都不再依赖机器快慢**。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash

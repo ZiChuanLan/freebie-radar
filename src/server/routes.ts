@@ -298,6 +298,37 @@ function matchKeywords(row: ItemRow, keywords: string[]): string[] {
   return keywords.filter((k) => text.includes(k.toLowerCase()));
 }
 
+/**
+ * 当前临时表 `radar_list_reps` 里装的是哪一组代表（`dbRevision|分组表达式|过滤条件|参数`）。
+ * 同一 revision 内的重复请求直接复用，不必每次重建 1.4-1.7 万行。
+ * `dbRevision()` 里带连接代数，所以重开库（临时表随之消失）时签名必然变化。
+ */
+let repsSignature: string | null = null;
+/**
+ * 列表外查询的 WHERE。合并视图只写 `id IN (…)` 时最左前缀 `status` 没有等值条件，
+ * 部分索引 `idx_items_active_time(status, COALESCE(published_at, first_seen_at) DESC) WHERE deleted_at IS NULL`
+ * 就用不上，规划器只能取全表、算表达式、全排序（实测 47ms，计划里带 `USE TEMP B-TREE FOR ORDER BY`）。
+ *
+ * 代表集本来就是「active + 未软删」的子集，所以补上同样的两个谓词**语义完全等价**，
+ * 规划器改成顺着索引扫到 `LIMIT` 就停（实测 0.8ms，无临时 B 树）。
+ *
+ * 只在「内层确实只装 active + 未软删」时补：`status=all` 与管理员的待复核/已关闭视图里
+ * 代表集含非 active 行，那时补上会把它们错杀。
+ */
+export function feedOuterWhere(where: string[], merge: boolean): string {
+  if (!merge) return where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const innerIsActiveOnly = where.includes("status = 'active'") && where.includes("items.deleted_at IS NULL");
+  return innerIsActiveOnly
+    ? "WHERE status = 'active' AND deleted_at IS NULL AND id IN (SELECT id FROM radar_list_reps)"
+    : "WHERE id IN (SELECT id FROM radar_list_reps)";
+}
+
+/** 测试用：清掉「临时表里装的是哪一组代表」的签名（换库或手工动过 items 之后）。 */
+export function resetFeedRepsCacheForTests(): void {
+  repsSignature = null;
+}
+
+
 const likePattern = (text: string) => `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 
 /**
@@ -1698,25 +1729,35 @@ export function registerApi(app: Hono) {
       // v49 起时间桶是物化列（虚拟生成列 + 索引），PARTITION BY 能顺着索引流式跑，不再全量排序
       const groupKey = dedupBucketSql();
       const innerClause = where.length ? `${where.join(" AND ")} AND ` : "";
-      const writesBefore = totalChanges();
-      run("DROP TABLE IF EXISTS temp.radar_list_reps");
-      run("CREATE TEMP TABLE radar_list_reps(id INTEGER PRIMARY KEY)");
-      run(
-        `INSERT INTO radar_list_reps(id)
-           SELECT id FROM (
-             SELECT id, CASE WHEN ${keyOk} THEN 1 ELSE 0 END AS keyed,
-                    ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
-               FROM items WHERE ${innerClause}1 = 1
-           ) WHERE keyed = 0 OR rn = 1`,
-        ...params,
-      );
-      excludeWritesFromRevision(totalChanges() - writesBefore);
+      // 代表集只依赖「过滤条件 + 数据版本」，与 limit/offset/sort 无关。
+      // 同一 revision 内重复请求直接复用临时表：省掉每次重建 1.4-1.7 万行的那 90-120ms。
+      // 用 dbRevision 当失效依据（任何主库写入都会让它变），外加连接代数（重开连接时临时表已经没了）。
+      const signature = `${dbRevision()}|${groupKey}|${innerClause}|${params.join("\u0001")}`;
+      if (repsSignature !== signature) {
+        const writesBefore = totalChanges();
+        run("DROP TABLE IF EXISTS temp.radar_list_reps");
+        run("CREATE TEMP TABLE radar_list_reps(id INTEGER PRIMARY KEY)");
+        run(
+          `INSERT INTO radar_list_reps(id)
+             SELECT id FROM (
+               SELECT id, CASE WHEN ${keyOk} THEN 1 ELSE 0 END AS keyed,
+                      ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
+                 FROM items WHERE ${innerClause}1 = 1
+             ) WHERE keyed = 0 OR rn = 1`,
+          ...params,
+        );
+        excludeWritesFromRevision(totalChanges() - writesBefore);
+        repsSignature = signature;
+      }
     }
-    const clause = merge
-      ? "WHERE id IN (SELECT id FROM radar_list_reps)"
-      : where.length
-        ? `WHERE ${where.join(" AND ")}`
-        : "";
+    // 外查询只写 `id IN (...)` 时，最左前缀 `status` 没有等值条件 —— 部分索引
+    // `idx_items_active_time(status, COALESCE(published_at, first_seen_at) DESC) WHERE deleted_at IS NULL`
+    // 用不上，规划器只能把 1.4 万行全取出来算表达式再全排序（实测 47ms，带 `USE TEMP B-TREE FOR ORDER BY`）。
+    // 代表集本来就是这个子集，所以补上同样的两个谓词**语义完全等价**，规划器改成顺着索引扫到 LIMIT 就停
+    // （实测 0.8ms，无临时 B 树）。
+    // 只在「内层确实是 active + 未软删」时补：status=all / 管理员的待复核视图里代表集含非 active 行，
+    // 那时补上会把它们错杀。
+    const clause = feedOuterWhere(where, merge);
     const listParams: SqlValue[] = merge ? [] : params;
     const order = SORTS[effectiveSort] ?? SORTS.newest;
     const rawTotal = merge
