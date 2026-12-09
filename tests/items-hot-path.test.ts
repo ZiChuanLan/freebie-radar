@@ -103,3 +103,54 @@ test("聚类候选池的谓词：非 NULL 用 =、NULL 用 IS NULL（不再用�
   );
   assert.match(details, /idx_items_active_group_time/, `候选池没走索引：${details}`);
 });
+
+test("合并视图的计数：新的单扫写法与旧的「外层 + 窗口函数」写法逐行相同", () => {
+  const groupKey = "CASE WHEN category = 'game' THEN 'game' ELSE CAST(julianday(COALESCE(published_at, first_seen_at)) / 2 AS INTEGER) END";
+  const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
+  const inner = "items.deleted_at IS NULL AND status = 'active'";
+  // 旧写法：外层扫一遍，内层窗口函数再扫一遍（同一条请求里列表查询还会再跑一遍这两遍）
+  const legacy = `SELECT COUNT(*) AS n FROM items WHERE ${inner} AND (title_key IS NULL OR title_key = '' OR ${keyOk} = 0
+      OR id IN (SELECT rid FROM (SELECT id AS rid, ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
+                                  FROM items WHERE ${inner} AND ${keyOk}) WHERE rn = 1))`;
+  // 新写法：一次扫描 + 分组，代表条目直接数出来
+  const current = `SELECT COUNT(*) AS n FROM (
+      SELECT CASE WHEN ${keyOk} THEN 1 ELSE 0 END AS keyed,
+             ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
+        FROM items WHERE ${inner}) WHERE keyed = 0 OR rn = 1`;
+  const legacyCount = db.get<{ n: number }>(legacy)!.n;
+  const currentCount = db.get<{ n: number }>(current)!.n;
+  assert.ok(legacyCount > 0 && legacyCount < TOTAL, `前置条件：合并后应当比总行数少（${legacyCount} vs ${TOTAL}）`);
+  assert.equal(currentCount, legacyCount, "计数口径必须与改动前一致");
+});
+
+test("端到端：2 万行、无屏蔽词时，不筛选的列表请求是百毫秒级", async () => {
+  const request = () => app.request("/api/items?limit=1", { headers: { "cache-control": "no-cache" } });
+  // 第一次含聚类索引冷建，取第二次才是稳态
+  await (await request()).text();
+  const started = performance.now();
+  const res = await request();
+  const body = (await res.json()) as { total: number };
+  const elapsed = performance.now() - started;
+  assert.equal(res.status, 200);
+  assert.ok(body.total > 0, "总数不能为 0");
+  // 事故现场：同样这条请求在生产 6.03s → 40s。修复前本机（2 万行、无屏蔽词）179ms，修复后 105ms。
+  // 阈值 400ms 只用来拦住「回到百毫秒以上一个量级」的退化。
+  assert.ok(elapsed < 400, `/api/items?limit=1 用了 ${elapsed.toFixed(0)}ms，已经不是百毫秒级了`);
+});
+
+test("端到端：带 8 条屏蔽词时仍在秒级以内（屏蔽词下推是 O(行数×规则数)，这里只拦量级退化）", async () => {
+  for (let i = 0; i < 8; i += 1) {
+    db.run("INSERT INTO block_rules(pattern, mode, scope, enabled, created_at) VALUES(?,?,?,?,?)", `噪音词${i}`, "keyword", "all", 1, new Date().toISOString());
+  }
+  const request = () => app.request("/api/items?limit=1", { headers: { "cache-control": "no-cache" } });
+  await (await request()).text();
+  const started = performance.now();
+  const res = await request();
+  await res.text();
+  const elapsed = performance.now() - started;
+  assert.equal(res.status, 200);
+  // 每条屏蔽词要为每一行算一次 `LOWER(title || ' ' || summary) NOT LIKE ?`，
+  // 成本与「行数 × 摘要长度 × 规则数」成正比 —— 这不是索引能解决的问题（见 docs/perf.md 第 5 节）。
+  assert.ok(elapsed < 3000, `8 条屏蔽词下 /api/items?limit=1 用了 ${elapsed.toFixed(0)}ms`);
+  db.run("DELETE FROM block_rules");
+});
