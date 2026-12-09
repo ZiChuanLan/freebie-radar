@@ -1,7 +1,17 @@
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { catalogWithStatus, deleteProvider, exportAllProviders, exportProvider, importProviders, installCatalogEntry, listProviderRows, saveProvider, searchExternal, testProvider } from "./external/index.ts";
-import { all, get, run, tx, dbRevision, excludeTempWritesFromRevision, DEDUP_BUCKET_EXPR, type SqlValue } from "./db.ts";
+import {
+  all,
+  get,
+  run,
+  tx,
+  dbRevision,
+  totalChanges,
+  excludeWritesFromRevision,
+  DEDUP_BUCKET_EXPR,
+  type SqlValue,
+} from "./db.ts";
 import { randomToken } from "./crypto.ts";
 import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed } from "./security.ts";
 import { hashPassword, validateLocalUsername, validatePassword } from "./password.ts";
@@ -1038,23 +1048,39 @@ function scopeHideGlobalState(scope: QueryScope): boolean {
  *
  * `prefix` 只在查询里用了别名/需要消歧时传（列表不用，保持 14 条出厂频道的 SQL 逐字节不变）。
  */
-function blockRuleWhere(rules: BlockRule[], prefix = ""): { where: string[]; params: SqlValue[] } {
+export function blockRuleWhere(rules: BlockRule[], prefix = ""): { where: string[]; params: SqlValue[] } {
   const where: string[] = [];
   const params: SqlValue[] = [];
+  let globalKeywords = 0;
   const regexRules: BlockRule[] = [];
   for (const r of rules) {
     if (r.mode === "regex") {
       regexRules.push(r);
       continue;
     }
+    // 全局关键词规则的命中已经在写入时算好并落库（blocked_keyword_items，v50），
+    // 这里不再下推 NOT LIKE —— 那才是「每条规则 × 每一行」的那 1.5 秒。
+    // 个人规则（origin='user'）永远走下面那条 NOT LIKE：进共享表等于广播个人偏好。
+    const scopeAll = (r.scope || "all") === "all";
+    if (scopeAll && (r.origin ?? "site") === "site") {
+      globalKeywords += 1;
+      continue;
+    }
+    // 走到这里的：scope=<source_id> 的站点规则，以及全部个人规则（origin='user'）。
+    // 个人规则即使 scope='all' 也留在这里逐条判 —— 它只对当前用户生效，进共享表就是广播。
     const pat = likePattern(r.pattern.toLowerCase());
-    if (r.scope === "all") {
+    if (scopeAll) {
       where.push(`LOWER(${prefix}title || ' ' || COALESCE(${prefix}summary,'')) NOT LIKE ? ESCAPE '\\'`);
       params.push(pat);
     } else {
       where.push(`(${prefix}source_id != ? OR LOWER(${prefix}title || ' ' || COALESCE(${prefix}summary,'')) NOT LIKE ? ESCAPE '\\')`);
       params.push(r.scope, pat);
     }
+  }
+  if (globalKeywords) {
+    // 一次 NOT IN 取代 N 条 NOT LIKE。per-source 与 user_block_rules 不进这张表：前者会把
+    // 「只屏蔽某来源」变成全站屏蔽，后者等于把个人偏好广播给所有访客。
+    where.push(`${prefix}id NOT IN (SELECT item_id FROM blocked_keyword_items)`);
   }
   if (regexRules.length) {
     // 正则没法下推成 SQL，但命中结果已经持久化在 blocked_items（见 enrich/blocked-store.ts）：
@@ -1507,14 +1533,15 @@ export function registerApi(app: Hono) {
      *   2. 计数直接数 temp 表（O(1) 级别）；
      *   3. 列表按 id 取数，重新拿到「顺着时间索引、够 240 条就停」的能力。
      *
-     * temp 表写在连接上但**不影响 `dbRevision()`**：写完调用一次
-     * `excludeTempWritesFromRevision()`，否则 10 秒响应缓存会被每个请求打穿。
+     * temp 表写在连接上但**不影响 `dbRevision()`**：前后各取一次 `totalChanges()`，
+     * 只把这段差值交出去，否则 10 秒响应缓存会被每个请求打穿。
      */
     if (merge) {
       const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
       // v49 起时间桶是物化列（虚拟生成列 + 索引），PARTITION BY 能顺着索引流式跑，不再全量排序
       const groupKey = dedupBucketSql();
       const innerClause = where.length ? `${where.join(" AND ")} AND ` : "";
+      const writesBefore = totalChanges();
       run("DROP TABLE IF EXISTS temp.radar_list_reps");
       run("CREATE TEMP TABLE radar_list_reps(id INTEGER PRIMARY KEY)");
       run(
@@ -1526,7 +1553,7 @@ export function registerApi(app: Hono) {
            ) WHERE keyed = 0 OR rn = 1`,
         ...params,
       );
-      excludeTempWritesFromRevision();
+      excludeWritesFromRevision(totalChanges() - writesBefore);
     }
     const clause = merge
       ? "WHERE id IN (SELECT id FROM radar_list_reps)"

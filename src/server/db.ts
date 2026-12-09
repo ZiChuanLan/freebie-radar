@@ -813,8 +813,36 @@ const MIGRATIONS: MigrationEntry[] = [
    * `game` 类不分时间桶（喜加一寿命长），映射成 -1 与日期桶（恒为正）区分开。
    */
   guarded(repairItemsDedupBucket),
+  /**
+   * v50：全局关键词屏蔽规则的命中结果持久化（表 `blocked_keyword_items`）。
+   *
+   * 为什么：关键词规则以前下推成 SQL `LOWER(title || ' ' || summary) NOT LIKE ?`，看着便宜，
+   * 实际是 **每条规则 × 每一行** 一次字面扫描。生产 20555 行 + 30 条全局规则时，
+   * 光是这一组谓词就要 1.5 秒，而且是**每个带屏蔽规则的读接口**（列表、归档、统计、RSS、日报、热点）
+   * 各付一遍。
+   *
+   * 正则规则早就走了这条路（`blocked_items`，v34）：命中在写入时算好，读路径退化成一次
+   * `id NOT IN (…)`。关键词照做，语义不变（仍然是「标题 + 摘要」匹配），只是把求值从读时搬到写时。
+   *
+   * **只收 `scope='all'` 的全局规则**：
+   *  - `scope=<source_id>` 的规则只屏蔽特定来源，而这张表没有来源维度，进去就会变成全站屏蔽；
+   *  - `user_block_rules` 是每个用户自己的规则，进共享表等于把个人偏好广播给所有访客。
+   * 这两类继续留在 SQL 里，通常只有几条，不构成瓶颈。
+   *
+   * 新表而不是给 `blocked_items` 加列：两张表各自整表替换（正则一套、关键词一套），
+   * 重建时互不影响；`CREATE TABLE IF NOT EXISTS` 天然幂等，回拨 user_version 重放只会空转。
+   */
+  guarded((conn) => {
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS blocked_keyword_items (
+        item_id    INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+        rule_id    TEXT NOT NULL,
+        matched_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_blocked_keyword_items_rule ON blocked_keyword_items(rule_id);
+    `);
+  }),
 ];
-
 /**
  * 迁移链的段数 = 最新 user_version。
  *
@@ -1541,24 +1569,32 @@ export function closeDb(): void {
  *
  * `total_changes()` 是**连接级**计数，连临时表（TEMP）的写入也算进去。列表请求会把「代表条目」
  * 物化进一张临时表（一次请求只开一次窗），那会让 revision 每个请求都变一次，10 秒的响应缓存
- * 就被永久打穿。所以这里减掉一个显式基线：写完临时表后调用 `excludeTempWritesFromRevision()`
- * 记下当前值，revision 只反映主库的写入。主库的真实写入依旧会抬高这个差值。
+ * 就被永久打穿。所以写临时表的前后各取一次 `totalChanges()`，只把**这段差值**从 revision 里扣掉。
+ * 主库的真实写入依旧会抬高这个差值 —— 缓存失效的判断不受影响。
  */
 export function dbRevision(): string {
   const conn = getDb();
   const local = conn.prepare("SELECT total_changes() AS n").get() as { n: number };
   const external = conn.prepare("PRAGMA data_version").get() as { data_version: number };
-  return `${dbGeneration}:${Math.max(0, local.n - tempWriteBaseline)}:${external.data_version}`;
+  return `${dbGeneration}:${Math.max(0, local.n - excludedWriteCount)}:${external.data_version}`;
 }
 
-/** 临时表写入之后的基线：让 `total_changes` 里的这部分不计入 `dbRevision()`。 */
-let tempWriteBaseline = 0;
+/** 临时表写入的累计条数：让 `total_changes` 里的这部分不计入 `dbRevision()`。 */
+let excludedWriteCount = 0;
 
-/** 把「当前 total_changes」记成基线（调用点：写完临时表立刻调用一次）。 */
-export function excludeTempWritesFromRevision(): void {
-  const conn = getDb();
-  const local = conn.prepare("SELECT total_changes() AS n").get() as { n: number };
-  tempWriteBaseline = local.n;
+/** 当前连接写过的行数（调用点：临时表写入前后各取一次，差值交给 excludeWritesFromRevision）。 */
+export function totalChanges(): number {
+  return (getDb().prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+}
+
+/**
+ * 把 `delta` 条写入从 `dbRevision()` 里排除掉。
+ *
+ * **只能传差值**（写完临时表前后 `totalChanges()` 的差），不能传绝对基线：
+ * 传绝对值会把「之前所有主库写入」一起抹掉，revision 从此冻在 0，10 秒响应缓存再也不失效。
+ */
+export function excludeWritesFromRevision(delta: number): void {
+  if (delta > 0) excludedWriteCount += delta;
 }
 
 export type SqlValue = string | number | bigint | null | Uint8Array;
