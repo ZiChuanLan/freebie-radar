@@ -236,6 +236,61 @@ const LIST_COLUMNS = "id, source_id, external_id, url, url_key, title_key, title
  */
 const FEED_COLUMNS = LIST_COLUMNS.replace("SUBSTR(summary, 1, 1200)", "SUBSTR(summary, 1, 200)");
 
+/**
+ * `/api/items` 的分段计时（`FEED_TIMING=1` 打开，默认关）。
+ *
+ * 生产现场有两段说不清的开销：「第一击 294ms 通过，常态 #1 346ms、#2 298ms、#3 起 3.7ms」。
+ * 光看总耗时只能猜，所以把一次请求切成四段，加起来的差值是「其它」，不硬凑：
+ *
+ *   sql    取数（reps 物化 / 计数 / 候选 SELECT）
+ *   dedupe 聚类折叠（createClusterScope + 代表条目挑选）
+ *   map    shape() + matchKeywords + applyUserStates
+ *   json   JSON.stringify 本身（240 行 × 30 列，摘要缩到 200 字也未必便宜）
+ */
+const FEED_TIMING_ENABLED = Number(process.env.FEED_TIMING ?? 0) > 0;
+
+type FeedTiming = {
+  start: number;
+  sqlMs: number;
+  dedupeMs: number;
+  mapMs: number;
+  revBefore: string;
+  changesBefore: number;
+  rows: number;
+};
+
+function feedTimingStart(): FeedTiming | null {
+  if (!FEED_TIMING_ENABLED) return null;
+  return {
+    start: performance.now(),
+    sqlMs: 0,
+    dedupeMs: 0,
+    mapMs: 0,
+    revBefore: dbRevision(),
+    changesBefore: totalChanges(),
+    rows: 0,
+  };
+}
+
+/** 序列化 + 打日志。关闭时走原来的 `c.json`，逐字节一致。 */
+function feedJson(c: Context, timing: FeedTiming | null, payload: unknown) {
+  if (!timing) return c.json(payload as Record<string, unknown>);
+  const t0 = performance.now();
+  const body = JSON.stringify(payload);
+  const t1 = performance.now();
+  const total = t1 - timing.start;
+  const jsonMs = t1 - t0;
+  const other = total - timing.sqlMs - timing.dedupeMs - timing.mapMs - jsonMs;
+  // rev_* 用来判断「这次请求自己有没有写库」：写了 → 响应缓存的 revision 变了 → 下一次请求必然不命中
+  console.log(
+    `[feed] sql_ms=${timing.sqlMs.toFixed(0)} map_ms=${timing.mapMs.toFixed(0)} ` +
+      `dedupe_ms=${timing.dedupeMs.toFixed(0)} json_ms=${jsonMs.toFixed(0)} ` +
+      `other_ms=${other.toFixed(0)} total_ms=${total.toFixed(0)} rows=${timing.rows} bytes=${Buffer.byteLength(body)} ` +
+      `rev_changed=${dbRevision() !== timing.revBefore ? 1 : 0} changes=${totalChanges() - timing.changesBefore}`,
+  );
+  return c.body(body, 200, { "Content-Type": "application/json; charset=utf-8" });
+}
+
 /** 订阅命中的关键词（都转小写比较），用于前端高亮与筛选。 */
 function matchKeywords(row: ItemRow, keywords: string[]): string[] {
   if (!keywords.length) return [];
@@ -1544,6 +1599,8 @@ export function registerApi(app: Hono) {
   });
 
   app.get("/api/items", (c) => {
+    // FEED_TIMING=1 时给这一条请求打分段计时（默认关，零开销）
+    const timing = feedTimingStart();
     const q = c.req.query();
     const limit = Math.min(Math.max(Math.floor(Number(q.limit ?? 40)), 1), 200);
     const offset = Math.max(Math.floor(Number(q.offset ?? 0)), 0);
@@ -1673,8 +1730,10 @@ export function registerApi(app: Hono) {
         limit,
         offset,
       );
+      if (timing) timing.sqlMs = performance.now() - timing.start;
       const ordered = personal ? reorderByPreference(rows, personal, (row) => row) : rows;
-      return c.json({
+      if (timing) timing.dedupeMs = performance.now() - timing.start - timing.sqlMs;
+      const payload = {
         total: rawTotal,
         limit,
         offset,
@@ -1685,7 +1744,12 @@ export function registerApi(app: Hono) {
           }),
           scope.userId,
         ),
-      });
+      };
+      if (timing) {
+        timing.mapMs = performance.now() - timing.start - timing.sqlMs - timing.dedupeMs;
+        timing.rows = payload.items.length;
+      }
+      return feedJson(c, timing, payload);
     }
 
 const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
@@ -1694,6 +1758,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       ...listParams,
       fetchLimit,
     );
+    if (timing) timing.sqlMs = performance.now() - timing.start;
 
     // 折叠列表与计算「N 个来源」共用同一个分组聚类：徽标数字一定等于展开条数 + 1
     const clusterOf = createClusterScope();
@@ -1708,6 +1773,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       seenClusters.add(key);
       representatives.push({ row: r, dupCount: idx.sizeOf(root) });
     }
+    if (timing) timing.dedupeMs = performance.now() - timing.start - timing.sqlMs;
 
     const extraMerged = candidates.length - representatives.length;
     const total = Math.max(representatives.length, rawTotal - extraMerged);
@@ -1715,7 +1781,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     // 重排只作用于这一页最终结果（≤ limit），不参与 SQL 召回，也不改 total 与分页语义
     const orderedPage = personal ? reorderByPreference(page, personal, (entry) => entry.row) : page;
 
-    return c.json({
+    const payload = {
       total,
       limit,
       offset,
@@ -1729,7 +1795,12 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
         }),
         scope.userId,
       ),
-    });
+    };
+    if (timing) {
+      timing.mapMs = performance.now() - timing.start - timing.sqlMs - timing.dedupeMs;
+      timing.rows = payload.items.length;
+    }
+    return feedJson(c, timing, payload);
   });
 
   /** 展开「同一福利/事件的其它来源报道」（精确 title_key + 同事件实体聚类双路召回） */

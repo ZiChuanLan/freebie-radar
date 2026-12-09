@@ -318,6 +318,37 @@ SELECT kind, category, COUNT(*) AS n, MAX(id) AS maxId, MAX(last_seen_at) AS max
 
 （没有做「先取 id 再 N+1 补齐」——那只会更慢；也没有动 `dedup.ts` 的算法。）
 
+#### 2.10 列表分段计时 `FEED_TIMING=1`
+
+生产现场还剩一个说不清的形态：「第一击 294ms 通过，常态 #1 346ms、#2 298ms、#3 起 3.7ms，
+CPU 峰值只有 42.88%」。光看总耗时只能猜，所以 `FEED_TIMING=1` 时一次请求会打两类日志：
+
+```
+[feed-cache] clear 0 entries rev (初始) → 1:234:2
+[feed-cache] miss /api/items?limit=5 cleared=1 present=0 expired=0
+[feed] sql_ms=57 map_ms=1 dedupe_ms=2 json_ms=0 other_ms=0 total_ms=61 rows=5 bytes=6516 rev_changed=0 changes=8604
+[feed-cache] hit /api/items?limit=5 age=44ms
+```
+
+- `sql` 取数（reps 物化 / 计数 / 候选 SELECT）、`dedupe` 聚类折叠、`map` shape + applyUserStates、
+  `json` 就是 `JSON.stringify` 本身；四段 + `other` 恰好等于 `total`，**不硬凑**。
+- `rev_changed` / `changes` 回答「这次请求自己有没有写库」：`changes` 里含 reps 临时表那 8-17k 行
+  （已从 revision 里扣掉，所以 `rev_changed=0`）。
+- `[feed-cache]` 三态区分「缓存没命中」的三种原因：被 revision 变化清掉（`cleared=1`）、
+  过期（`expired=1`）、本来就没有（`present=0`）。**「#2 也慢」只可能是 `cleared=1`。**
+
+本机实测（20555 行 / 108 组合 / page cache 热）：
+
+| 请求 | 整请求 | 处理函数 | 其中 sql |
+|---|---|---|---|
+| `?limit=5`（合并视图，第一次） | 212ms | **75ms** | 72ms |
+| `?limit=40`（紧接） | 39ms | **32ms** | 31ms |
+| `?limit=5&merge=0` | 11ms | **6ms** | 6ms |
+
+`json_ms` 一直是 0（6.5KB / 52KB 的 `JSON.stringify` 都在 1ms 以内）——
+「240 行 × 40 列序列化很贵」这个猜测不成立；`sql` 才是大头，第一次请求另外还有 ~140ms
+在**处理函数之外**（进程内第一次请求的 JIT / 中间件初始化），第二次起回到 5-7ms。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash
