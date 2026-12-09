@@ -88,6 +88,46 @@ SELECT COUNT(*) FROM (
    「一条查询按时间窗把全部池子捞出来、在 JS 里按组合分组」留作 follow-up，
    它能去掉的是 108 次查询的固定开销，去不掉 `TitleDeduper` 的按池成本。
 
+#### 2.4 真实库上规划器没换索引 —— 所以把索引钉死
+
+上面那 490ms 是在**没有 `sqlite_stat1` 的本地库**上测的。同一个提交拿到 RN 上（v41 生产备份库
+20555 条升级到 v48）跑出来是 **3.62 秒**，`preset=verified` 0.28s、连打 10 次 p50 4.2ms ——
+只有第一条慢，而且跨过 5 分钟 TTL 之后那条仍然是 3.62s。
+
+```
+IS ? → SEARCH TABLE items USING INDEX idx_items_kind (kind=?)   -- 旧谓词
+= ?  → SEARCH TABLE items USING INDEX idx_items_kind (kind=?)   -- 新谓词，一模一样
+```
+
+**谓词改对了，规划器没换索引。** `idx_items_kind` 只有一列，`kind='deal'` 有 3284 行：
+每组池子都要回表把这 3284 行按 category / status / 时间逐行过滤再排序 —— 单池 30ms 量级。
+而同一份谓词在本地（没有 `sqlite_stat1`）规划器**就选对了**。也就是说这个选择随分布漂移，
+不能靠它。
+
+三件事一起做：
+
+1. **`INDEXED BY idx_items_active_group_time`**：这条查询的形状（status / kind / category 三个
+   前缀等值 + 表达式排序 + LIMIT 150）和 v48 那个索引严丝合缝，没有别的合理解。
+   索引不存在时（老库还没跑到 v48）退回不带提示的 SQL —— `INDEXED BY` 在索引缺失时是**硬报错**；
+   用不了（老版本 SQLite 不支持部分索引 + 表达式组合）也退回默认计划并留一条 `[cluster]` error。
+2. **迁移收尾跑一次 `ANALYZE`**（只在版本号真的前进的那一次）：19.5k 行实测 30ms 左右。
+   **空库要跳过** —— 对空表 `ANALYZE` 会写 `stat='0 0'`，之后灌进数据规划器还以为表是空的，
+   反而更爱全表扫（`tests/index-readpath.test.ts` 的一条计划断言就是被这个坑打红的）。
+3. **测试钉「计划」而不是「耗时」**：`tests/cluster-pool-plan.test.ts` 在生产形状的库上断言
+   `EXPLAIN QUERY PLAN` 里必须出现 `idx_items_active_group_time`，不能出现 `idx_items_kind` /
+   `idx_items_status_time` / `SCAN items`。计划断言不随机器负载漂移。
+
+实测（19553 行 / 107 组合 / 摘要 666 字符）：
+
+| | 改之前 | 钉死索引 + ANALYZE |
+|---|---|---|
+| 候选池 SQL 单条（`deal\|trade`） | 39.3ms（`idx_items_status_time`） | **0.70ms** |
+| 107 条合计 | 4200ms 量级 | **75ms** |
+
+剩下的冷启动成本**不再是 SQL**：108 个池的 `buildClusterIndex`（`TitleDeduper`）约 3.4ms/池、
+合计 360ms 量级，加上列表本身 150ms，冷缓存请求在 0.5s 上下。要再往下压得动 `TitleDeduper`
+的按池成本（peer 列表上限），那属于聚类语义，单独讨论。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash
