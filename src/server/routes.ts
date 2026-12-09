@@ -826,10 +826,58 @@ function clusterSince(): string {
  * 而全部频道一次要重建几十个分组的索引（每个 300 条跑 TitleDeduper），冷启动单次 5-6 秒。
  * 现在改成 TTL：一次重建后 5 分钟内都命中，实测同一请求从 5.5s 降到 4ms。
  * 「N 个来源」徽标最多延迟 5 分钟，对展示无影响。
+ *
+ * 2026-12 起 TTL 到期不再全量重建：见下面的 clusterFingerprints —— 只重算指纹变了的组合。
  */
-const CLUSTER_CACHE_TTL_MS = 5 * 60_000;
-const clusterIndexCache = new Map<string, { index: ClusterIndex; builtAt: number }>();
+const CLUSTER_CACHE_TTL_MS = Number(process.env.CLUSTER_CACHE_TTL_MS ?? 5 * 60_000);
+type ClusterCacheEntry = { index: ClusterIndex; builtAt: number; fingerprint: string };
+const clusterIndexCache = new Map<string, ClusterCacheEntry>();
 
+/** 重建次数与「这一轮重建了哪些组合」：给测试断言「只有变化的那个组合失效」用。 */
+let clusterBuildCount = 0;
+let lastScopeRebuilt: string[] = [];
+export function clusterBuildStats(): { builds: number; lastRebuilt: string[] } {
+  return { builds: clusterBuildCount, lastRebuilt: [...lastScopeRebuilt] };
+}
+
+/**
+ * 全部 `(kind, category)` 组合的指纹：一条 `GROUP BY` 拿完，用来判断「这个池子要不要重算」。
+ *
+ * 为什么需要：TTL 到期时原来把 107 个组合**全部**重算一遍（本机 350ms、2 核 VPS 约 600ms），
+ * 但两次重建之间通常只有一两个组合真的变了（采集 3 小时一轮、AI 审核分批）。
+ *
+ * 指纹要能捕捉到「新增 / 删除 / 改分数 / 改标题 / 重新分配到别的聚类」：
+ *   n        条目数        → 新增、关闭、软删
+ *   maxId    最大 id        → 新增（n 相同也可能换了一批）
+ *   maxSeen  最近一次见到   → 重采/改标题（采集会推进 last_seen_at）
+ *   scoreSum 分数总和       → 改分数（只改分数不动其它列）
+ *   canonSum 聚类归属总和   → AI 审核写入 canonical_id
+ * 任一列变了就重算这个组合 —— 方向是「宁可多算一个组合，也不能返回旧结果」。
+ */
+export function clusterFingerprints(): Map<string, string> {
+  const rows = all<{
+    k: string | null;
+    c: string | null;
+    n: number;
+    maxId: number | null;
+    maxSeen: string | null;
+    scoreSum: number | null;
+    canonSum: number | null;
+  }>(
+    `SELECT kind AS k, category AS c, COUNT(*) AS n, MAX(id) AS maxId, MAX(last_seen_at) AS maxSeen,
+            COALESCE(SUM(score), 0) AS scoreSum, COALESCE(SUM(COALESCE(canonical_id, 0)), 0) AS canonSum
+       FROM items WHERE status = 'active' AND deleted_at IS NULL
+      GROUP BY kind, category`,
+  );
+  const map = new Map<string, string>();
+  for (const r of rows) {
+    map.set(
+      `${r.k ?? ""}::${r.c ?? ""}`,
+      `${r.n}:${r.maxId ?? 0}:${r.maxSeen ?? ""}:${r.scoreSum ?? 0}:${r.canonSum ?? 0}`,
+    );
+  }
+  return map;
+}
 /**
  * 后台预热聚类缓存：启动后把库里所有 (kind, category) 组合的索引先建好。
  * 全部频道单次请求要命中 40+ 个组合，每个组合建索引约 100ms，冷启动就是 4-5 秒。
@@ -837,16 +885,27 @@ const clusterIndexCache = new Map<string, { index: ClusterIndex; builtAt: number
  */
 export async function warmClusterCache(log: (msg: string) => void = console.log): Promise<void> {
   const combos = all<{ kind: string | null; category: string | null }>(
-    "SELECT DISTINCT kind, category FROM items WHERE status = 'active'",
+    "SELECT DISTINCT kind, category FROM items WHERE status = 'active' AND deleted_at IS NULL",
   );
   const now = Date.now();
+  const fingerprints = clusterFingerprints();
   let built = 0;
   for (const { kind, category } of combos) {
     const key = `${kind ?? ""}::${category ?? ""}`;
     const entry = clusterIndexCache.get(key);
     if (entry && now - entry.builtAt < CLUSTER_CACHE_TTL_MS) continue;
+    const fingerprint = fingerprints.get(key) ?? "0:0::0:0";
+    // 和请求路径同一套规则：指纹没变就只续期，不重算
+    if (entry && entry.fingerprint === fingerprint) {
+      entry.builtAt = Date.now();
+      continue;
+    }
     try {
-      clusterIndexCache.set(key, { index: buildClusterIndex(loadClusterPool(kind, category, clusterSince())), builtAt: Date.now() });
+      clusterIndexCache.set(key, {
+        index: buildClusterIndex(loadClusterPool(kind, category, clusterSince())),
+        builtAt: Date.now(),
+        fingerprint,
+      });
       built += 1;
     } catch { /* 单个分组失败不影响其它 */ }
     // 让出事件循环，别把 API 请求饿死
@@ -855,10 +914,22 @@ export async function warmClusterCache(log: (msg: string) => void = console.log)
   log(`[cluster] 预热完成，建了 ${built}/${combos.length} 个分组索引`);
 }
 
-/** 一次请求内复用的分组聚类入口：同一请求里同一个分组只算一次。 */
+/**
+ * 一次请求内复用的分组聚类入口：同一请求里同一个分组只算一次。
+ *
+ * TTL 到期不再「全量重建」：先用一条 `GROUP BY` 拿到全部组合的指纹，**只有指纹变了的组合才重算**，
+ * 没变就直接续期复用。采集是 3 小时一轮、AI 审核分批，两次 TTL 之间通常只有一两个组合真的变了。
+ */
 function createClusterScope(): (kind: string | null | undefined, category: string | null | undefined) => ClusterIndex {
   const now = Date.now();
   const local = new Map<string, ClusterIndex>();
+  // 指纹查询本身要扫一遍 items：只有真的遇到过期条目时才去取，全命中的请求是零成本
+  let fingerprints: Map<string, string> | null = null;
+  const fingerprintOf = (key: string): string => {
+    if (!fingerprints) fingerprints = clusterFingerprints();
+    return fingerprints.get(key) ?? "0:0::0:0";
+  };
+  lastScopeRebuilt = [];
   return (kind, category) => {
     const key = `${kind ?? ""}::${category ?? ""}`;
     const cached = local.get(key);
@@ -868,8 +939,17 @@ function createClusterScope(): (kind: string | null | undefined, category: strin
     if (entry && now - entry.builtAt < CLUSTER_CACHE_TTL_MS) {
       index = entry.index;
     } else {
-      index = buildClusterIndex(loadClusterPool(kind, category, clusterSince()));
-      clusterIndexCache.set(key, { index, builtAt: now });
+      const fingerprint = fingerprintOf(key);
+      if (entry && entry.fingerprint === fingerprint) {
+        // 内容没变：只续期，不重算（这就是「TTL 到期 = 检查指纹」）
+        entry.builtAt = now;
+        index = entry.index;
+      } else {
+        index = buildClusterIndex(loadClusterPool(kind, category, clusterSince()));
+        clusterIndexCache.set(key, { index, builtAt: now, fingerprint });
+        clusterBuildCount += 1;
+        lastScopeRebuilt.push(key);
+      }
     }
     local.set(key, index);
     return index;

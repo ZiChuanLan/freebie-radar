@@ -257,6 +257,42 @@ DB_MMAP_BYTES=0           # 关掉 mmap（RSS 里不再计入文件页）
 `buildClusterIndex`），2 核 VPS 上上报 ~600ms。要再往下压得动那块（延长 TTL 或增量更新），
 不在本版范围。
 
+#### 2.8 聚类池按组合指纹增量失效
+
+聚类索引缓存原来是个纯 TTL：5 分钟一到，107 个 `(kind, category)` 组合全部重算。
+每个组合都要跑一遍 `TitleDeduper`（`normalizeCnTitle` / `fuzzyTokens` / `extractTopicProfile`），
+本机 369ms、2 核 VPS 约 600ms，而且是在请求路径上同步跑 —— 每 5 分钟就有一个请求被拖住。
+
+采集是 3 小时一轮、AI 审核分批，两次 TTL 之间通常只有一两个组合真的变了。所以 TTL 到期的语义改成
+**检查指纹**而不是全量重建：
+
+```sql
+-- 一次 GROUP BY 拿到全部组合的指纹
+SELECT kind, category, COUNT(*) AS n, MAX(id) AS maxId, MAX(last_seen_at) AS maxSeen,
+       COALESCE(SUM(score),0) AS scoreSum, COALESCE(SUM(COALESCE(canonical_id,0)),0) AS canonSum
+  FROM items WHERE status='active' AND deleted_at IS NULL GROUP BY kind, category
+```
+
+五列各自对应一种变化：`n` 增删/关闭、`maxId` 换了一批、`maxSeen` 重采或改标题、
+`scoreSum` 只改分数、`canonSum` AI 审核写入 `canonical_id`。任一列变了就重算那个组合，
+没变的直接 `builtAt = now` 续期。指纹只在**真的遇到过期条目**时才查一次，全命中的请求是零成本。
+
+实测（20555 行 / 107 组合 / 30 条全局关键词规则，本机）：
+
+| 场景 | 耗时 | 重建组合数 |
+|---|---|---|
+| 冷缓存（进程刚起，缓存空） | 369ms | 95 |
+| TTL 到期、数据没变（**改前每 5 分钟一次**） | **33ms** | **0** |
+| 只改了一个组合（`deal::trade`）的分数 | **37ms** | **1** |
+| 缓存热（请求落在 TTL 内） | ~48ms | 0 |
+
+也就是说：**周期性卡顿没有了**；剩下的 369ms 只出现在「进程刚启动、缓存还是空的」那一次，
+生产上由启动时的 `warmClusterCache()` 在后台分批预热（每组合之间 `setTimeout(20)` 让出事件循环），
+用户第一个请求通常已经能命中大部分组合。要把这 369ms 也压下去，得动 `dedup.ts` 本身
+（单个组合 ~3.9ms 的 TitleDeduper 开销），不在本版范围。
+
+`CLUSTER_CACHE_TTL_MS` 可以调整 TTL（测试用它设成 1ms 来模拟「到期」）。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash
