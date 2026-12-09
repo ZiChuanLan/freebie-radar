@@ -639,26 +639,91 @@ export function clusterPoolPredicate(
   };
 }
 
+/** 候选池专用索引（v48 建的）：`(status, kind, category, COALESCE(时间) DESC) WHERE deleted_at IS NULL`。 */
+export const CLUSTER_POOL_INDEX = "idx_items_active_group_time";
+
+/**
+ * 候选池查询的索引提示。
+ *
+ * 为什么不靠规划器自己选：谓词改对之后，本地（没有任何 `sqlite_stat1`）规划器确实会选
+ * `idx_items_active_group_time`，但**真实库上不会** —— 线上实测 `EXPLAIN QUERY PLAN` 对
+ * `kind = ?` 与 `kind IS ?` 都给出 `SEARCH TABLE items USING INDEX idx_items_kind (kind=?)`。
+ * `idx_items_kind` 只有一列，`kind='deal'` 有 3284 行：等于每组池子都要回表把这 3284 行
+ * 按 category / status / 时间逐行过滤再排序，单池 30ms 量级、108 池 3.6 秒 —— 和改之前一个量级。
+ *
+ * 规划器选哪个索引取决于它对「顺着时间轴扫多久能凑够 150 条」的估计，而那个估计随分布漂移；
+ * 这条查询的形状（四个前缀等值 + 表达式排序 + LIMIT）和这个索引是严丝合缝的，没有别的合理解。
+ * 所以这里用 `INDEXED BY` 钉死，让修复不依赖统计信息碰运气。`ANALYZE` 仍然在迁移收尾跑一次
+ * （见 db.ts 的 refreshPlannerStats），只是别让正确性压在它身上。
+ *
+ * 索引不存在时（老库还没跑到 v48、或测试里只建了表）退回不带提示的 SQL：
+ * `INDEXED BY` 在索引缺失时是**硬报错**，不能无条件加。
+ */
+let poolIndexPresent: boolean | null = null;
+function poolIndexHint(): string {
+  if (poolIndexPresent === null) {
+    poolIndexPresent = Boolean(
+      get<{ one: number }>("SELECT 1 AS one FROM sqlite_master WHERE type = 'index' AND name = ?", CLUSTER_POOL_INDEX),
+    );
+  }
+  return poolIndexPresent ? `INDEXED BY ${CLUSTER_POOL_INDEX}` : "";
+}
+
+/** 测试用：清掉索引存在性缓存（重建库之后重新探测）。 */
+/** 测试用：清空聚类索引缓存（warmClusterCache 的「已建过就不建」需要）。 */
+export function resetClusterIndexCacheForTests(): void {
+  clusterIndexCache.clear();
+}
+
+export function resetClusterPoolIndexCache(): void {
+  poolIndexPresent = null;
+}
+
+/**
+ * 候选池的 SQL 与参数：`loadClusterPool` 与测试共用同一份，避免测试钉的 SQL 和生产跑的不是一条。
+ * `hint` 传 `INDEXED BY …` 或空串（空串 = 让规划器自己选）。
+ */
+export function clusterPoolQuery(
+  kind: string | null | undefined,
+  category: string | null | undefined,
+  since: string,
+  hint: string,
+): { sql: string; params: SqlValue[] } {
+  // game 类不设时间下限：喜加一活动寿命长，旧帖仍是同一福利。
+  const bounded = category !== "game";
+  const pred = clusterPoolPredicate(kind, category);
+  return {
+    sql: `SELECT id, title, title_key, url_key, canonical_id, category, kind, published_at, first_seen_at
+       FROM items ${hint}
+      WHERE ${pred.where}
+        ${bounded ? "AND COALESCE(published_at, first_seen_at) >= ?" : ""}
+      ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ?`,
+    params: [...pred.params, ...(bounded ? [since] : []), CLUSTER_POOL_LIMIT],
+  };
+}
+
 function loadClusterPool(
   kind: string | null | undefined,
   category: string | null | undefined,
   since: string,
 ): ClusterPoolRow[] {
-  // game 类不设时间下限：喜加一活动寿命长，旧帖仍是同一福利。
-  const bounded = category !== "game";
-  const pred = clusterPoolPredicate(kind, category);
-  return all<ClusterPoolRow>(
-    `SELECT id, title, title_key, url_key, canonical_id, category, kind, published_at, first_seen_at
-       FROM items
-      WHERE ${pred.where}
-        ${bounded ? "AND COALESCE(published_at, first_seen_at) >= ?" : ""}
-      ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ?`,
-    ...pred.params,
-    ...(bounded ? [since] : []),
-    CLUSTER_POOL_LIMIT,
-  );
+  const hint = poolIndexHint();
+  const query = clusterPoolQuery(kind, category, since, hint);
+  try {
+    return all<ClusterPoolRow>(query.sql, ...query.params);
+  } catch (err) {
+    // 钉死索引是「性能偏好」，不能变成「单点故障」：这条 SQLite 用不了这个索引（老版本、
+    // 索引被手工删掉、或者部分索引 + 表达式组合不被支持）时，退回让规划器自己选，并留一条 error。
+    if (!hint) throw err;
+    console.error(
+      `[cluster] 候选池索引提示 ${CLUSTER_POOL_INDEX} 无法使用，已退回默认计划（会变慢，但不影响正确性）：` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    poolIndexPresent = false;
+    const fallback = clusterPoolQuery(kind, category, since, "");
+    return all<ClusterPoolRow>(fallback.sql, ...fallback.params);
+  }
 }
-
 type ClusterIndex = { rootOf: (id: number) => number; sizeOf: (root: number) => number };
 
 function buildClusterIndex(rows: readonly ClusterPoolRow[]): ClusterIndex {

@@ -892,6 +892,33 @@ function steadyBusyTimeoutMs(): number {
 }
 
 /**
+ * 迁移跑完后刷新一次查询规划器的统计信息。
+ *
+ * 为什么需要：真实库上 `EXPLAIN QUERY PLAN` 对本该走 `idx_items_active_group_time` 的候选池查询
+ * 给出的是 `idx_items_kind`（单列索引，`kind='deal'` 有 3284 行 → 单池 30ms 量级）。`sqlite_stat1`
+ * 缺失或陈旧时，规划器只能按索引声明猜成本，新加的复合索引很容易输给老的单列索引。
+ *
+ * 只在**版本号真的前进了**（升级那一次）跑：19.5k 行实测 `ANALYZE` 30ms 左右，
+ * 每次启动都跑是浪费，而升级的那一刻正好覆盖「刚加完索引」这个时点。
+ *
+ * 空库跳过：对空表 `ANALYZE` 会写下 `stat = '0 0'`，之后表里灌进数据、统计却还写着 0 行，
+ * 规划器会以为表是空的，反而更爱走全表扫（`tests/index-readpath.test.ts` 的一条计划断言
+ * 就是被这个坑打红的）。升级一个空库本来也没什么可统计的。
+ *
+ * 统计出错不该拦住启动（只读库、权限异常等），所以吞掉异常留一条 warn。
+ */
+function refreshPlannerStats(conn: DatabaseSync, versionBefore: number): void {
+  if (versionBefore >= MIGRATIONS.length) return;
+  try {
+    const rows = (conn.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number } | undefined)?.n ?? 0;
+    if (rows === 0) return;
+    conn.exec("ANALYZE");
+  } catch (err) {
+    console.warn(`[db] 刷新查询规划器统计失败（不影响正确性）：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
  * 把连接切到常态 busy_timeout（migrate() 结尾调用一次）。
  *
  * 单独导出是给测试用的：它要能被直接调用并断言 `PRAGMA busy_timeout` 真的变了。
@@ -1458,6 +1485,7 @@ export function migrate(): number {
         "④ 仍失败请提 issue，附上 PRAGMA user_version 与 users/items 的 PRAGMA table_info 输出。",
     );
   }
+  refreshPlannerStats(conn, current);
   applySteadyBusyTimeout(conn);
   return Math.max(current, MIGRATIONS.length);
 }
