@@ -810,10 +810,12 @@ test("P1-新-3：双进程首启不再撞 database is locked（busy_timeout 先�
   // 单连接用例测不出来（单进程顺序执行本来就不冲突）。用源码顺序钉住它。
   const { readFileSync } = await import("node:fs");
   const source = readFileSync(new URL("../src/server/db.ts", import.meta.url), "utf8");
-  const busyAt = source.indexOf('PRAGMA busy_timeout = 20000');
+  // 迁移期的长超时必须还在（值本身由 db.BOOT_BUSY_TIMEOUT_MS 定义，见下面的断言）
+  const busyAt = source.indexOf("PRAGMA busy_timeout = ${BOOT_BUSY_TIMEOUT_MS}");
   const walAt = source.indexOf('PRAGMA journal_mode = WAL');
   assert.ok(busyAt > 0 && walAt > 0, "getDb() 必须同时设置 busy_timeout 与 journal_mode");
   assert.ok(busyAt < walAt, "PRAGMA busy_timeout 必须先于 PRAGMA journal_mode = WAL（审查 P1-新-3）");
+  assert.equal(db.BOOT_BUSY_TIMEOUT_MS, 20_000, "迁移期超时保持 20 秒（双进程首启要能等）");
 });
 
 /* ================================================================== *

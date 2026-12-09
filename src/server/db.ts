@@ -824,15 +824,28 @@ export function getDb(): DatabaseSync {
   // 抛出栈指向本函数而不是迁移循环）——超时设晚了等于没设。
   // 调度器与手动 CLI 是两个进程共用一个 SQLite 文件，写锁竞争时多等一会儿，
   // 避免出现 "database is locked"（跑一次全量采集要几秒）。
-  db.exec("PRAGMA busy_timeout = 20000;");
-  // WAL 是**持久属性**：第一个进程切过去之后其他进程读到的就是 wal，这里失败（并发切库、
-  // 文件系统不支持 WAL）不影响正确性，降级继续跑比启动失败好。所以不吞其它错误但要容错。
+  // 迁移期用长超时：双进程同时首启时，后到者要么在切 WAL 上、要么在迁移事务上撞锁，
+  // 短超时会留下「迁移只跑了一半」的库。**但这个值不能一路带到常态**：
+  // node:sqlite 是同步 API，busy 等待期间整个事件循环停摆（实测 3 秒等待里 50ms 定时器 0 次 tick、
+  // CPU 0ms）—— 常态下一个 20 秒的等待就是「全网卡死 20 秒，/health 也不响应」。
+  // 所以 migrate() 跑完会切到 DB_BUSY_TIMEOUT_MS（默认 2 秒），见 applySteadyBusyTimeout()。
+  db.exec(`PRAGMA busy_timeout = ${BOOT_BUSY_TIMEOUT_MS};`);
+  // WAL 是**持久属性**：第一个进程切过去之后其他进程读到的就是 WAL。
+  // ⚠️ 切换失败时**不能**静默降级：回滚日志（delete）模式下，读事务会被写事务的 EXCLUSIVE 阶段挡住
+  // （实测：持锁 4 秒 → 读请求等 4 秒、CPU 近 0），而 WAL 下同样的读请求 4ms 就返回。
+  // 线上「随机卡几十秒」正是这个形态。所以这里失败要报 error 级别并带上后果，运维一眼能看到。
   try {
-    db.exec("PRAGMA journal_mode = WAL;");
+    const mode = db.exec("PRAGMA journal_mode = WAL;");
+    void mode;
   } catch (err) {
-    console.warn(`[db] journal_mode 切换到 WAL 失败，本次以默认日志模式运行：${err instanceof Error ? err.message : String(err)}`);
+    console.error(
+      `[db] 无法切换到 WAL，将以回滚日志模式运行：${err instanceof Error ? err.message : String(err)}\n` +
+        "[db] 后果：读请求会被写事务阻塞，而且 node:sqlite 是同步的，等待期间整个进程不响应任何请求。\n" +
+        "[db] 排查：数据库文件所在目录是否可写、是否在网络/共享文件系统上（WAL 需要 -wal/-shm 与共享内存）。",
+    );
   }
   db.exec("PRAGMA foreign_keys = ON;");
+  reportStorageMode(db);
   // 限制 SQLite 内存占用，适配 ≤512MB 低配 VPS
   db.exec("PRAGMA cache_size = -8000;");
   db.exec("PRAGMA mmap_size = 0;");
@@ -848,6 +861,75 @@ export function getDb(): DatabaseSync {
   });
   return db;
 }
+
+/**
+ * 启动/迁移期的 busy_timeout（毫秒）。
+ *
+ * 只覆盖「进程刚起来、可能两个进程同时在迁移」的那一小段：后到者要么在
+ * `PRAGMA journal_mode = WAL` 上、要么在迁移事务上撞锁，短超时会留下「迁移只跑了一半」的库
+ * （历史审查实测 17 组 stagger 里 4 次失败）。
+ */
+export const BOOT_BUSY_TIMEOUT_MS = 20_000;
+
+/**
+ * 常态 busy_timeout（毫秒），环境变量 `DB_BUSY_TIMEOUT_MS` 可覆盖。
+ *
+ * 为什么不能把 20 秒带到常态：node:sqlite 是**同步** API，busy 等待是进程内的 usleep——
+ * 等待期间整个事件循环停摆，`/health` 也拿不到 CPU（实测：另起进程持写锁 3 秒/6 秒，
+ * 本进程 50ms 的 setInterval 在等待期间 tick 数分别是 0/61 与 0/122，CPU 0ms）。
+ * 也就是说「一次锁等待」= 「整个站停摆这么久」。
+ * 把常态压到 2 秒，是让冲突以 `database is locked` **快速失败**（调用方可以重试），
+ * 而不是把整台机器的所有请求一起挂住。
+ *
+ * 2 秒的依据：写事务本身是毫秒级的（单源采集一批、一次分类批 500 行）；
+ * 需要等 2 秒以上说明确实撞上了别的进程的长事务，此时「失败并重试」比「卡住所有人」正确。
+ * 采集 / CLI 这类批处理进程如果确实需要更长的等待，把 DB_BUSY_TIMEOUT_MS 调大即可。
+ */
+function steadyBusyTimeoutMs(): number {
+  const env = (process.env.DB_BUSY_TIMEOUT_MS ?? "").trim();
+  const raw = env === "" ? 2000 : Number(env);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 2000;
+}
+
+/**
+ * 把连接切到常态 busy_timeout（migrate() 结尾调用一次）。
+ *
+ * 单独导出是给测试用的：它要能被直接调用并断言 `PRAGMA busy_timeout` 真的变了。
+ */
+export function applySteadyBusyTimeout(conn: DatabaseSync = getDb()): number {
+  const value = steadyBusyTimeoutMs();
+  conn.exec(`PRAGMA busy_timeout = ${value};`);
+  return value;
+}
+
+/** 排障用：当前连接的 journal_mode / busy_timeout（测试与启动日志共用）。 */
+export function storageMode(conn: DatabaseSync = getDb()): { journalMode: string; busyTimeoutMs: number } {
+  const mode = conn.prepare("PRAGMA journal_mode").get() as { journal_mode?: string } | undefined;
+  const timeout = conn.prepare("PRAGMA busy_timeout").get() as { timeout?: number } | undefined;
+  return { journalMode: String(mode?.journal_mode ?? "?").toLowerCase(), busyTimeoutMs: Number(timeout?.timeout ?? 0) };
+}
+
+/**
+ * 启动时打一行存储模式，并在**非 WAL** 时报 error。
+ *
+ * 为什么值得一直打：线上「随机卡几十秒、CPU 0、/health 不响应」的所有已知解释里，
+ * 只有「回滚日志模式下读写互相阻塞 + 同步绑定把等待变成整进程停摆」能同时对上，
+ * 而这一行是判断它在不在那个模式里的唯一证据（`journal_mode` 是持久属性，看一次就够）。
+ */
+function reportStorageMode(conn: DatabaseSync): void {
+  const { journalMode, busyTimeoutMs } = storageMode(conn);
+  if (journalMode === "wal") {
+    console.log(`[db] journal_mode=wal busy_timeout=${busyTimeoutMs}ms（迁移期；跑完迁移会切到 ${steadyBusyTimeoutMs()}ms）`);
+    return;
+  }
+  console.error(
+    `[db] journal_mode=${journalMode}（不是 wal！）busy_timeout=${busyTimeoutMs}ms\n` +
+      "[db] 在这个模式下，读事务会被写事务的 EXCLUSIVE 阶段挡住；node:sqlite 又是同步的，" +
+      "所以一次写锁等待会把**整个进程**挂住，/health 也不响应。\n" +
+      "[db] 请检查数据库目录是否支持 WAL（需要可写的 -wal/-shm 与共享内存；NFS/CIFS 上通常不行）。",
+  );
+}
+
 
 /**
  * 关键列的结构自检清单：migrate() 结束时逐项断言，缺任何一列都说明有迁移没真正跑完。
@@ -1376,6 +1458,7 @@ export function migrate(): number {
         "④ 仍失败请提 issue，附上 PRAGMA user_version 与 users/items 的 PRAGMA table_info 输出。",
     );
   }
+  applySteadyBusyTimeout(conn);
   return Math.max(current, MIGRATIONS.length);
 }
 
@@ -1419,8 +1502,36 @@ export function all<T>(sql: string, ...params: SqlValue[]): T[] {
 export function get<T>(sql: string, ...params: SqlValue[]): T | undefined {
   return prepareAndRun("get", sql, params, (stmt) => stmt.get(...params) as T | undefined);
 }
+/**
+ * 写语句的「疑似等锁」告警阈值：一条写要么毫秒级完成，要么就是在 busy handler 里睡着。
+ * 50 行以内的 INSERT/UPDATE 不可能真的要 500ms，所以超过它就是撞锁了。
+ */
+const SLOW_WRITE_WARN_MS = 500;
+let wroteSlowWriteWarn = false;
+
 export function run(sql: string, ...params: SqlValue[]) {
+  if (!slowQueryEnabled) {
+    // 常态路径：只多两次取时钟。写语句远少于读，这个成本可以忽略，
+    // 而它换来的是「锁等待留下的唯一直接证据」——等 20 秒锁的那一次，日志里一定有这一行。
+    const t0 = performance.now();
+    try {
+      return getDb().prepare(sql).run(...params);
+    } finally {
+      const ms = performance.now() - t0;
+      if (ms >= SLOW_WRITE_WARN_MS) {
+        console.warn(
+          `[db] 写语句耗时 ${ms.toFixed(0)}ms（>${SLOW_WRITE_WARN_MS}ms，几乎肯定是 busy handler 在等锁）:: ${sql.replace(/\s+/g, " ").slice(0, 160)}`,
+        );
+        wroteSlowWriteWarn = true;
+      }
+    }
+  }
   return prepareAndRun("run", sql, params, (stmt) => stmt.run(...params));
+}
+
+/** 测试：本轮进程里有没有出现过「写语句疑似等锁」。 */
+export function slowWriteWarned(): boolean {
+  return wroteSlowWriteWarn;
 }
 
 /**

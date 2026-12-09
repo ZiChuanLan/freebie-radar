@@ -114,3 +114,67 @@ EVENT_LOOP_LAG_MS=1000 pnpm dev
 3. **FTS5 trigram 索引**（理论上是索引级）—— 语义不变、最快，但要新增虚拟表 + 触发器 + 迁移，工作量最大。
 
 在此之前，**先减少扫描遍数**比换写法更划算：`/api/stats` 目前仍为 4~5 个聚合各扫一遍全表。
+
+---
+
+## 6. 锁等待：为什么它能把「一次等待」放大成「全站停摆」
+
+线上另有一组症状：请求随机 45~90 秒不返回、`/health` 也超时、进程 CPU 0.4%、`State: S (sleeping)`、
+`ss` 看不到连接。这组特征只有一个已知解释能同时对上：**SQLite 的 busy handler 在睡**
+（usleep 重试，期间 CPU 为 0、无网络、进程 S 态）。
+
+### 6.1 读路径本身不会触发它（已实测排除）
+
+把 24 条 GET 路径逐条过一遍（`SITE_MODE=public` 与 `selfhost`、游客与登录用户、含 `personal=1`、
+`/api/items/:id`、`/api/stats`、`/rss.xml`、`/api/me/*`），每次请求前后取
+`SELECT total_changes()` 与 `PRAGMA data_version`：**全部为 0**，且没有任何 `op=run` 语句。
+也就是说 `GET /api/items` 是纯读，它自己不会去抢写锁。
+
+### 6.2 它仍然能卡住读请求 —— 前提是数据库不在 WAL
+
+| 场景（另起进程持锁，本进程打 `GET /api/items?limit=1`） | 耗时 | 期间 CPU |
+|---|---|---|
+| WAL + 别人 `BEGIN IMMEDIATE` | **4ms** | 0ms |
+| WAL + 别人 `BEGIN EXCLUSIVE` | **43ms** | 32ms |
+| 回滚日志（delete）模式 + 别人 `BEGIN EXCLUSIVE` | **4057ms**（等满持锁时长） | 47ms / 4057ms ≈ 1% |
+
+`journal_mode` 是**持久属性**，正常情况下第一个进程切过去之后永远都是 wal。但 v1.7.0 把
+`PRAGMA journal_mode = WAL` 包进了 try/catch：切换失败只打一行 warn 就继续跑（v1.6.0 没有这层 catch，
+失败会直接抛错退出）。于是存在一种 v1.6.0 不可能出现的形态：**进程在回滚日志模式下长期运行**，
+此时读会被写事务的 EXCLUSIVE 阶段挡住。
+
+现在启动会打一行 `[db] journal_mode=… busy_timeout=…`，不是 wal 时直接报 error 并写明后果。
+
+### 6.3 真正的放大器：同步绑定下「等待 = 全站停摆」
+
+`node:sqlite` 是同步 API，busy handler 的 usleep 发生在**调用线程**上，也就是事件循环里：
+
+```
+另起进程持写锁 3000ms → 本进程写一条：耗时 3072ms，期间 50ms 定时器 tick 0 次（本应 61 次），CPU 0ms
+另起进程持写锁 6000ms → 本进程写一条：耗时 6103ms，期间 50ms 定时器 tick 0 次（本应 122 次），CPU 0ms
+```
+
+所以任何一次锁等待都不是「一个请求慢」，而是**整个进程在这一段时间内不响应任何请求**
+（包括 `/health` 这种只做 `SELECT 1` 的）。这解释了为什么 `/health` 会和业务接口一起超时。
+
+### 6.4 因此：迁移期 20 秒，常态 2 秒
+
+- `BOOT_BUSY_TIMEOUT_MS = 20000`：只覆盖启动与迁移。双进程同时首启时，后到者要在切 WAL /
+  迁移事务上等一等，超时太短会留下「迁移只跑了一半」的库。
+- 常态默认 **2 秒**，环境变量 `DB_BUSY_TIMEOUT_MS` 可覆盖。`migrate()` 结束时切换。
+
+取舍：2 秒意味着「撞上别的进程的长事务时快速失败（`database is locked`）并让调用方重试」，
+而不是把整台机器的所有请求一起挂 20 秒。采集/CLI 这类批处理进程如果确实需要更长等待，
+给它们单独设 `DB_BUSY_TIMEOUT_MS`。
+
+另外，写语句耗时超过 500ms 会**始终**打一行
+`[db] 写语句耗时 …ms（>500ms，几乎肯定是 busy handler 在等锁）`——
+这是锁等待留在日志里的唯一直接证据，下次再出现时不用靠猜。
+
+### 6.5 如果线上一再出现，先查这三件事
+
+1. 启动日志里 `[db] journal_mode=` 是不是 `wal`（不是的话见 6.2）。
+2. 有没有**第二个进程**在写同一个库（`pnpm collect` 的 cron / 手动 CLI / 另一个容器）——
+   只有「别人在写」才会让本进程等锁；同进程内的长写事务只会占 CPU，不会睡。
+3. 开 `SLOW_QUERY_MS=1000`，卡死那一次的 stderr 里会出现一条几千毫秒的语句，
+   耗时会贴着 `busy_timeout`（2000ms 或 `DB_BUSY_TIMEOUT_MS`）的整数倍。
