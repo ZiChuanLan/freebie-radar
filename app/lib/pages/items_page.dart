@@ -52,45 +52,10 @@ class _ItemsPageState extends State<ItemsPage> {
   }
 
   Future<void> _editBaseUrl() async {
-    final controller = TextEditingController(text: _baseUrl);
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('接口地址'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'baseUrl',
-                hintText: 'http://10.0.2.2:8788',
-              ),
-              onSubmitted: (text) => Navigator.of(context).pop(text),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '模拟器用 10.0.2.2 访问宿主机的 127.0.0.1；真机填内网 IP。',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('保存并重载'),
-          ),
-        ],
-      ),
+      builder: (context) => _BaseUrlDialog(initialValue: _baseUrl),
     );
-    controller.dispose();
     if (value != null) _applyBaseUrl(value);
   }
 
@@ -255,6 +220,72 @@ class _ErrorView extends StatelessWidget {
             ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// 改接口地址的弹窗。
+///
+/// controller 由它自己持有：如果在 `showDialog` 返回后立刻 dispose，
+/// 关闭动画还在用这个 controller，会触发 `_dependents.isEmpty` 断言红屏。
+class _BaseUrlDialog extends StatefulWidget {
+  const _BaseUrlDialog({required this.initialValue});
+
+  final String initialValue;
+
+  @override
+  State<_BaseUrlDialog> createState() => _BaseUrlDialogState();
+}
+
+class _BaseUrlDialogState extends State<_BaseUrlDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_controller.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('接口地址'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'baseUrl',
+              hintText: 'http://10.0.2.2:8788',
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '模拟器用 10.0.2.2 访问宿主机的 127.0.0.1；真机填内网 IP。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('保存并重载')),
       ],
     );
   }
