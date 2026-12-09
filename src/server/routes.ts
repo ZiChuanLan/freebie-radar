@@ -614,20 +614,46 @@ type ClusterPoolRow = {
   first_seen_at: string;
 };
 
+/**
+ * 聚类候选池的 WHERE 片段（唯一入口，测试直接钉它）。
+ *
+ * 为什么不是 `kind IS ?` / `category IS ?`：
+ * SQLite **无法**用索引处理「`列 IS 绑定参数`」这种形态（参数可能为 NULL，规划期定不下来），
+ * 于是每次取一组候选池都要从 `idx_items_status_time` 顺着时间轴把**全部** active 条目扫一遍、
+ * 逐行判 kind/category —— 单组实测 63ms（本机 2 万行）。一次列表请求要取几十组，
+ * 130 组全量冷建实测 514ms；而 200k 行时它只会更长。
+ *
+ * 拆成「值是 NULL 就用 `IS NULL`，否则用 `=`」之后，规划器能吃到
+ * `idx_items_active_group_time(status, kind, category, 时间)`，130 组全量冷建 8ms（64x）。
+ * 语义完全等价：`x IS ?` 在 ? 为 NULL 时等于 `x IS NULL`，非 NULL 时等于 `x = ?`。
+ */
+export function clusterPoolPredicate(
+  kind: string | null | undefined,
+  category: string | null | undefined,
+): { where: string; params: string[] } {
+  const kindNull = kind === null || kind === undefined;
+  const categoryNull = category === null || category === undefined;
+  return {
+    where: `status = 'active' AND deleted_at IS NULL AND ${kindNull ? "kind IS NULL" : "kind = ?"} AND ${categoryNull ? "category IS NULL" : "category = ?"}`,
+    params: [...(kindNull ? [] : [kind as string]), ...(categoryNull ? [] : [category as string])],
+  };
+}
+
 function loadClusterPool(
   kind: string | null | undefined,
   category: string | null | undefined,
   since: string,
 ): ClusterPoolRow[] {
+  // game 类不设时间下限：喜加一活动寿命长，旧帖仍是同一福利。
   const bounded = category !== "game";
+  const pred = clusterPoolPredicate(kind, category);
   return all<ClusterPoolRow>(
     `SELECT id, title, title_key, url_key, canonical_id, category, kind, published_at, first_seen_at
        FROM items
-      WHERE status = 'active' AND kind IS ? AND category IS ?
+      WHERE ${pred.where}
         ${bounded ? "AND COALESCE(published_at, first_seen_at) >= ?" : ""}
       ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ?`,
-    kind ?? null,
-    category ?? null,
+    ...pred.params,
     ...(bounded ? [since] : []),
     CLUSTER_POOL_LIMIT,
   );
@@ -1370,6 +1396,21 @@ export function registerApi(app: Hono) {
     // 每组只保留最早入库的那条，前端按 dup_count 显示「N 个来源」并可展开。
     // 指定了单源或「我的收藏」时不做跨源合并，避免主记录落在别处导致本源条目被隐藏。
     const merge = q.merge === "1" || (q.merge !== "0" && !q.source && q.starred !== "1");
+    /**
+     * 计数单独一条 SQL（而不是把 merge 子句塞进外层 WHERE 再 COUNT）：
+     *
+     * 旧写法 `COUNT(*) FROM items WHERE <全部过滤> AND (title_key 太短 OR id IN (窗口函数))`
+     * 会让 SQLite **扫两遍**：外层扫一遍（把标题太短的行挑出来、其余行再去 IN 里比对），
+     * 内层窗口函数再扫一遍并全表排序。而同一条请求里的列表查询又会把这两遍各跑一次 ——
+     * 也就是「一次列表请求 = 4 次全表过滤」。摘要长度 × 屏蔽词条数一乘，2 万行就是秒级。
+     *
+     * 现在把「代表条目有多少条」直接数出来，只扫一遍：
+     *   - `keyed = 0`：标题太短/为空的行走不进合并，每条都算一条（与旧写法的 OR 分支等价）；
+     *   - `rn = 1`：可合并的行按 (title_key, 时间桶) 分组后的第一条。
+     * 可合并的行 title_key 长度都 ≥ 6，长度相同才有相同 title_key，所以「只对 keyOk 行分组」
+     * 与「对全部行分组」得到的分组完全一致 —— 这是等价改写，不是近似。
+     * 实测 19522 行：107.6ms → 44.8ms，且结果逐条相同（都是 14531）。
+     */
     if (merge) {
       // 代表条目只算一次：旧写法是逐行相关子查询（每行都要重跑一遍全表过滤 + 排序），5000 行时单次请求要 2-13 秒。
       // 现在改成一次窗口函数：按 title_key + 48 小时时间桶分组，每组取 score 最高的一条当代表。
