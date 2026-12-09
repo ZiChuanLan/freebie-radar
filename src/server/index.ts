@@ -140,9 +140,7 @@ if (existsSync(webDistAbs)) {
 if (config.enableScheduler) {
   // 采集：每个源按自己的 interval_sec 轮询（linux.do 90 秒，RSS 15 分钟，GitHub 6 小时）
   startIntervalScheduler();
-  // 聚类缓存预热：公开列表要命中 40+ 个 (kind,category) 组合，冷启动单次要 4-5 秒。
-  // 延迟 5 秒等采集启动完，再在后台分批建索引，让第一个用户请求就命中缓存。
-  setTimeout(() => { void warmClusterCache(); }, 2_000);
+  // 聚类缓存预热挪到 listen 之前（见文件末尾），这里不再挂后台定时器。
   // 推送：攒批队列按 batchIntervalMin 定时合并发送（静默时段自动跳过）
   startPushScheduler();
   // 云端提示词：配了 PROMPT_URL / PROMPT_EXTRA_URL 才启动
@@ -185,6 +183,18 @@ if (config.enableScheduler) {
     /* ignore */
   }
   setInterval(tickCleanup, 12 * 3600_000);
+}
+
+// 聚类缓存预热：**必须在 listen 之前跑完**。
+// 公开列表要命中 100+ 个 (kind,category) 组合，每个组合要跑一遍 TitleDeduper；
+// 留在后台（以前是 setTimeout 2s）的结果是「第一个用户请求自己触发全量构建」——
+// 生产实测第一击 1.13s、第二击 7.8ms，而且启动日志里看不出预热跑没跑。
+// 启动慢这几百毫秒远好过第一击慢 1.1 秒：容器 healthcheck 有宽限期，等得起。
+try {
+  await warmClusterCache();
+} catch (err) {
+  // 预热失败不影响服务：请求路径会按需构建（只是慢一点）
+  console.warn(`[warm] 聚类缓存预热失败，首个请求会自行构建：${err instanceof Error ? err.message : String(err)}`);
 }
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {

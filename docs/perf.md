@@ -293,6 +293,31 @@ SELECT kind, category, COUNT(*) AS n, MAX(id) AS maxId, MAX(last_seen_at) AS max
 
 `CLUSTER_CACHE_TTL_MS` 可以调整 TTL（测试用它设成 1ms 来模拟「到期」）。
 
+#### 2.9 预热带进启动、列表只取 200 字摘要
+
+生产实测最后一击暴露两件事：
+
+**① 预热从来没跑过。** `warmClusterCache()` 原来是 `setTimeout(..., 2000)` 的后台任务，
+启动日志里没有任何痕迹，容器起来后的第一个请求自己触发了全量构建：第一击 1.13s、第二击 7.8ms。
+现在改成 **`await` 在 `listen` 之前跑完**，并打一条固定格式的日志：
+
+```
+[warm] cluster cache 108 combos, built 108, reused 0, 857ms
+[radar] listening on http://0.0.0.0:8788
+```
+
+启动多花几百毫秒换第一击不再 1.1 秒：容器 healthcheck 有宽限期，等得起。
+本机实测（`tsx src/server/index.ts`，20555 行）：预热 857ms / 108 个组合，
+预热后第一击 197ms、第二击 5ms、第三击 3ms。
+
+**② 主列表 SELECT 271ms。** `LIST_COLUMNS` 一直用 `SUBSTR(summary, 1, 1200)`，
+240 行 × 30 列 × 1200 字符 ≈ 288KB，而卡片上只显示两行摘要。
+`/api/items` 的三条查询改用 `FEED_COLUMNS`（同样的列，只有摘要截 200）：
+本机主列表 SELECT 27ms → 6ms，`limit=40` 的响应体 69KB → 20KB 量级。
+导出与日报正文重拼仍用 `LIST_COLUMNS`，它们真的会读更长的摘要。
+
+（没有做「先取 id 再 N+1 补齐」——那只会更慢；也没有动 `dedup.ts` 的算法。）
+
 ## 3. 怎么观测（默认全关）
 
 ```bash

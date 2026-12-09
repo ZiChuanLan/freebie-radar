@@ -228,6 +228,13 @@ export type ItemRow = {
 // liked 也必须在列表里：自建模式的点赞状态就存在 items 上，没有 applyUserStates 覆盖层，
 // 少了这一列前端永远显示「未赞」，从列表点一次也取消不掉。
 const LIST_COLUMNS = "id, source_id, external_id, url, url_key, title_key, title, SUBSTR(summary, 1, 1200) AS summary, author, category, image_url, kind, ai_quality, tags, codes, price, is_free, obtain, score, expires_at, published_at, status, starred, liked, ai, read_at, pushed_at, first_seen_at, last_seen_at, canonical_id";
+/**
+ * `/api/items` 的**列表投影**：和 LIST_COLUMNS 逐列相同，只有摘要截 200 而不是 1200。
+ *
+ * 生产实测主列表 SELECT 271ms（240 行 × 30 列 × 1200 字符摘要 ≈ 288KB），且摘要只是卡片上
+ * 两行预览。导出/日报正文那条路仍用 LIST_COLUMNS —— 它们真的会用到更长的摘要。
+ */
+const FEED_COLUMNS = LIST_COLUMNS.replace("SUBSTR(summary, 1, 1200)", "SUBSTR(summary, 1, 200)");
 
 /** 订阅命中的关键词（都转小写比较），用于前端高亮与筛选。 */
 function matchKeywords(row: ItemRow, keywords: string[]): string[] {
@@ -879,25 +886,37 @@ export function clusterFingerprints(): Map<string, string> {
   return map;
 }
 /**
- * 后台预热聚类缓存：启动后把库里所有 (kind, category) 组合的索引先建好。
- * 全部频道单次请求要命中 40+ 个组合，每个组合建索引约 100ms，冷启动就是 4-5 秒。
- * 预热放在后台分批跑，用户第一个请求就能命中缓存。
+ * 预热聚类缓存：把库里所有 (kind, category) 组合的索引先建好，**在 listen 之前跑完**（见 index.ts）。
+ *
+ * 以前是 `setTimeout(..., 2000)` 的纯后台任务，结果是容器起来后的第一个请求自己触发全量构建
+ * （生产实测 1.13s），日志里也看不出预热到底跑没跑。现在改成阻塞式 + 明确日志：
+ * 「启动慢 300ms」远好过「第一击慢 1.1s」，容器 healthcheck 有宽限期，等得起。
+ *
+ * 返回这次真正建了几个组合、用了多久，给启动日志用。
  */
-export async function warmClusterCache(log: (msg: string) => void = console.log): Promise<void> {
+export async function warmClusterCache(
+  log: (msg: string) => void = console.log,
+): Promise<{ combos: number; built: number; reused: number; ms: number }> {
+  const started = Date.now();
   const combos = all<{ kind: string | null; category: string | null }>(
     "SELECT DISTINCT kind, category FROM items WHERE status = 'active' AND deleted_at IS NULL",
   );
   const now = Date.now();
   const fingerprints = clusterFingerprints();
   let built = 0;
+  let reused = 0;
   for (const { kind, category } of combos) {
     const key = `${kind ?? ""}::${category ?? ""}`;
     const entry = clusterIndexCache.get(key);
-    if (entry && now - entry.builtAt < CLUSTER_CACHE_TTL_MS) continue;
+    if (entry && now - entry.builtAt < CLUSTER_CACHE_TTL_MS) {
+      reused += 1;
+      continue;
+    }
     const fingerprint = fingerprints.get(key) ?? "0:0::0:0";
     // 和请求路径同一套规则：指纹没变就只续期，不重算
     if (entry && entry.fingerprint === fingerprint) {
       entry.builtAt = Date.now();
+      reused += 1;
       continue;
     }
     try {
@@ -908,10 +927,11 @@ export async function warmClusterCache(log: (msg: string) => void = console.log)
       });
       built += 1;
     } catch { /* 单个分组失败不影响其它 */ }
-    // 让出事件循环，别把 API 请求饿死
-    await new Promise((r) => setTimeout(r, 20));
+    // 启动期这里不 sleep：现在是在 listen 之前同步跑完，没有「饿死用户请求」的问题
   }
-  log(`[cluster] 预热完成，建了 ${built}/${combos.length} 个分组索引`);
+  const ms = Date.now() - started;
+  log(`[warm] cluster cache ${combos.length} combos, built ${built}, reused ${reused}, ${ms}ms`);
+  return { combos: combos.length, built, reused, ms };
 }
 
 /**
@@ -1563,7 +1583,7 @@ export function registerApi(app: Hono) {
       // 这条也是「公开可取」的通道，guestHiddenClause 的既定不变量同样适用。
       const guestHidden = guestHiddenClause(scope);
       const rows = all<ItemRow>(
-        `SELECT ${LIST_COLUMNS} FROM items WHERE status = 'active' AND deleted_at IS NULL` +
+        `SELECT ${FEED_COLUMNS} FROM items WHERE status = 'active' AND deleted_at IS NULL` +
           (guestHidden ? ` AND ${guestHidden.clause}` : "") +
           ` AND id IN (${ids.map(() => "?").join(",")})`,
         ...(guestHidden?.params ?? []),
@@ -1648,7 +1668,7 @@ export function registerApi(app: Hono) {
 
     if (!merge) {
       const rows = all<ItemRow>(
-        `SELECT ${LIST_COLUMNS} FROM items ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
+        `SELECT ${FEED_COLUMNS} FROM items ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`,
         ...params,
         limit,
         offset,
@@ -1670,7 +1690,7 @@ export function registerApi(app: Hono) {
 
 const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     const candidates = all<ItemRow>(
-      `SELECT ${LIST_COLUMNS} FROM items ${clause} ORDER BY ${order} LIMIT ?`,
+      `SELECT ${FEED_COLUMNS} FROM items ${clause} ORDER BY ${order} LIMIT ?`,
       ...listParams,
       fetchLimit,
     );
