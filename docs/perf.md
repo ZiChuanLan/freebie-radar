@@ -222,6 +222,41 @@ AND LOWER(title || ' ' || COALESCE(summary,'')) NOT LIKE ?   -- × 规则条数
 **注意**：读路径现在信任落库的集合，所以**直接往 `items` 里写 SQL**（测试/离线导入）不会自动命中——
 真实写入路径只有 `collectors/index.ts` 一处，它会调用 `syncBlockedForItems`。
 
+#### 2.7 SQLite 存储参数（v50 起）
+
+一次冷请求里 `radar_list_reps` 要把 **1.7 万行**写进 TEMP 表。原来配的是
+`temp_store = FILE`，page cache 一冷就变成磁盘写（现场实测 `drop_caches` 之后 232ms → 2781ms）。
+
+| PRAGMA | 旧值 | 新值 | 为什么 |
+|---|---|---|---|
+| `temp_store` | `FILE` | `MEMORY` | 1.7 万行 × 8B ≈ 137KB，放内存没有压力；FILE 模式在冷 IO 下慢 12–15 倍 |
+| `cache_size` | `-8000`（8MB） | `-65536`（64MB） | 91MB 库 + 23 个索引，8MB 每个冷请求都要重新读同一批页 |
+| `mmap_size` | `0` | `268435456`（256MB） | 省一次内核态拷贝；只映射实际文件大小，可回收 |
+
+三个值都能用环境变量覆盖，**512MB 容器上如果 RSS 顶到上限不用改代码就能退半步**：
+
+```bash
+DB_TEMP_STORE=FILE        # 大 GROUP BY 把内存吃满时退回磁盘临时表
+DB_CACHE_SIZE_KB=16000    # 页缓存降到 16MB
+DB_MMAP_BYTES=0           # 关掉 mmap（RSS 里不再计入文件页）
+```
+
+实测（生产形状库：20555 行 / 107 组合 / 30 条全局关键词规则 / 8814 个代表分区，page cache 热、
+应用缓存冷、每次新进程）：
+
+| | 请求总耗时 | `INSERT INTO radar_list_reps` | RSS 峰值 |
+|---|---|---|---|
+| 旧参数（FILE/8MB/0） | 374–388ms | 16–17ms | 130–146MB |
+| 新参数（MEMORY/64MB/256MB） | 352–386ms | 15–17ms | 140MB |
+
+本机 page cache 一直是热的，所以这两档差别落在噪声里（±5%）；收益只在**冷 IO** 那一档，
+也就是容器刚重启、内核把页缓存丢掉之后的第一击。RSS 没有可观测的增长（+0 ~ +10MB）。
+
+**这一档跑完还剩 ~350ms**（本机）：`radar_list_reps` 只有 16ms，剩下全是 5 分钟 TTL 的聚类池重建
+（`dedup.ts` 的 `extractTopicProfile` / `TitleDeduper` / `normalizeCnTitle` / `fuzzyTokens` /
+`buildClusterIndex`），2 核 VPS 上上报 ~600ms。要再往下压得动那块（延长 TTL 或增量更新），
+不在本版范围。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash

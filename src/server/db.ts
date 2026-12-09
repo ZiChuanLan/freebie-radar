@@ -889,10 +889,29 @@ export function getDb(): DatabaseSync {
   }
   db.exec("PRAGMA foreign_keys = ON;");
   reportStorageMode(db);
-  // 限制 SQLite 内存占用，适配 ≤512MB 低配 VPS
-  db.exec("PRAGMA cache_size = -8000;");
-  db.exec("PRAGMA mmap_size = 0;");
-  db.exec("PRAGMA temp_store = FILE;");
+  /*
+   * 限制 SQLite 内存占用，适配 ≤512MB 低配 VPS。
+   *
+   * 三个值都可以用环境变量覆盖（容器 512MB / NODE_OPTIONS=--max-old-space-size=192 的机器上
+   * 如果发现 RSS 顶到上限，不用改代码就能退半步）：
+   *
+   *   cache_size = -65536  → 64MB 页缓存（负数 = KB）。原来 8MB 对 91MB 库 + 23 个索引明显偏小，
+   *                          每个冷请求都要把同一批页重新读一遍。
+   *   mmap_size  = 256MB   → 内存映射读，省一次内核态拷贝。不是常驻占用：算在进程 RSS 里但可回收，
+   *                          文件大小远小于这个值时只映射实际大小。
+   *   temp_store = MEMORY  → 临时表/排序放内存。列表请求会把 1.7 万行代表集写进 TEMP 表，
+   *                          FILE 模式下这是实打实的磁盘写（page cache 冷时实测 2781ms vs 232ms）。
+   *                          1.7 万行 × 8 字节 ≈ 137KB，放内存没有任何压力。
+   *
+   * 之所以留 env：temp_store=MEMORY 之后大的 GROUP BY / ORDER BY 也会走内存，
+   * 512MB 容器上如果出现 RSS 尖峰，把 DB_TEMP_STORE 设回 FILE 即可，不必等新版本。
+   */
+  const cacheKb = Number(process.env.DB_CACHE_SIZE_KB ?? 65_536);
+  const mmapBytes = Number(process.env.DB_MMAP_BYTES ?? 268_435_456);
+  const tempStore = (process.env.DB_TEMP_STORE ?? "MEMORY").toUpperCase() === "FILE" ? "FILE" : "MEMORY";
+  db.exec(`PRAGMA cache_size = -${Math.max(1, Math.floor(cacheKb))};`);
+  db.exec(`PRAGMA mmap_size = ${Math.max(0, Math.floor(mmapBytes))};`);
+  db.exec(`PRAGMA temp_store = ${tempStore};`);
   db.function("is_zh", { deterministic: true }, (v) => {
     const t = typeof v === "string" ? v : "";
     let zh = 0;
