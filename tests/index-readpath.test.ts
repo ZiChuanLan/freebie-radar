@@ -115,7 +115,9 @@ test("v48：2 万行的 active 计数走索引，不逐行回表", () => {
   const countSql = "SELECT COUNT(*) AS n FROM items WHERE status = 'active' AND items.deleted_at IS NULL";
   const details = plan(countSql);
   assert.equal(isPlainTableScan(details), false, `计数退化成了全表扫：${details}`);
-  assert.match(details, /USING (COVERING )?INDEX idx_items_active/, `计数没有走 v48 的部分索引：${details}`);
+    // v49 的 idx_items_title_bucket 也以 (status, …) 开头、同样是 covering 的部分索引，
+  // 规划器选它同样算「在索引里数完」；这里只要求不是全表扫、且走的是某个部分索引。
+  assert.match(details, /USING (COVERING )?INDEX idx_items_(active|title_bucket)/, `计数没有走 v48 的部分索引：${details}`);
 
   // 索引里就能数完：2 万行应当在个位毫秒；退化成逐行回表时本机实测 27.8ms
   const stmt = db.getDb().prepare(countSql);

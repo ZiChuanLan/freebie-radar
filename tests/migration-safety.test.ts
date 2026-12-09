@@ -484,6 +484,7 @@ test("R3-P1-1：uv=45 且 items 缺 deleted_at 的库，启动两次都能自愈
     db.run("DROP INDEX IF EXISTS idx_items_active_category");
     db.run("DROP INDEX IF EXISTS idx_items_active_group_time");
     db.run("DROP INDEX IF EXISTS idx_items_live_id");
+    db.run("DROP INDEX IF EXISTS idx_items_title_bucket");
     db.run("ALTER TABLE items DROP COLUMN deleted_at");
     db.run("PRAGMA user_version = 45");
     assert.ok(!columnsOf("items").includes("deleted_at"), "前置条件：items.deleted_at 缺失");

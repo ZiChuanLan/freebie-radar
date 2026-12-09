@@ -128,6 +128,58 @@ IS ? → SEARCH TABLE items USING INDEX idx_items_kind (kind=?)   -- 旧谓词
 合计 360ms 量级，加上列表本身 150ms，冷缓存请求在 0.5s 上下。要再往下压得动 `TitleDeduper`
 的按池成本（peer 列表上限），那属于聚类语义，单独讨论。
 
+#### 2.5 两条窗口函数：一次请求只开一次窗，时间桶物化
+
+生产（RN，20555 条真实库）用 `SLOW_QUERY_MS=200` 抓到的两条 SQL 占了整次请求的 79%：
+
+```
+[slow-sql] 1604ms op=get params=36 :: SELECT COUNT(*) AS n FROM ( SELECT CASE WHEN LENGTH(CAST(title_key AS BLOB)) >= 6 …
+[slow-sql] 1354ms op=all params=73 :: SELECT id, source_id, … SUBSTR(summary,1,1200) …
+```
+
+拆开量（20555 行、107 组合、`title_key` 有大量重复、30 条屏蔽词）：
+
+| 写法 | 耗时 |
+|---|---|
+| 纯计数（不带窗口，30 条规则跑一遍） | 808~1084ms |
+| 计数 + `ROW_NUMBER()` 窗口 | 1074ms |
+| 计数 + `GROUP BY`（另一种写法） | 1486ms |
+| 纯取数（不带窗口，顺着时间索引够 240 条就停） | **26ms** |
+| 取数 + `id IN (窗口)`（改前） | **2828ms** |
+
+两件事看清楚了：
+
+1. **窗口本身在计数里几乎是免费的**（1074 vs 1077ms）—— 那 1 秒是 30 条屏蔽词 × 2 万行的
+   `LOWER(title || ' ' || summary) NOT LIKE`。
+2. **列表里它是致命的**：不带窗口时 SQLite 顺着 `idx_items_active_time` 拿到 240 条就停（26ms），
+   一旦套上 `id IN (子查询)` 就必须把两万行全扫完再排序（2828ms）。
+
+改动：
+
+- **一次请求只开一次窗**：`INSERT INTO temp.radar_list_reps SELECT …` 把「算得上一条」的 id
+  （`rn=1` 的代表 + 标题太短不参与合并的行）物化进临时表；计数直接数这张表，列表按 id 取数，
+  重新拿到「够 240 条就停」的能力。
+- **时间桶物化（v49）**：`PARTITION BY title_key, <CASE … julianday(…) …>` 里的表达式让索引完全
+  失效。改成虚拟生成列 `dedup_bucket` + `idx_items_title_bucket(status, title_key, dedup_bucket,
+  `score DESC, id) WHERE deleted_at IS NULL`，窗口顺着索引流式跑，不需要临时 B-Tree。
+  用**虚拟**生成列而不是普通列：写路径不用维护、老库不用回填。
+- 临时表写入会抬高 `total_changes()`，而 `dbRevision()` 拿它当缓存版本号 —— 不处理的话 10 秒
+  响应缓存每个请求都被打穿。所以写完临时表调用一次 `excludeTempWritesFromRevision()`，
+  把这段增量从 revision 里扣掉。
+
+实测（同一份库、30 条屏蔽词）：
+
+| | 改前 | 改后 |
+|---|---|---|
+| 计数 SQL | 1074ms | 0ms（数临时表） |
+| 列表 SQL | 2828ms | 31ms |
+| 一次请求里这两步 | ~3.9s | ~0.96s（其中 929ms 是建代表集那一次规则扫描） |
+
+**仍然没解决的部分**：那 929ms 是 30 条关键词规则 × 2 万行的字面扫描，与窗口无关。
+把它压到 200ms 以内只有两条路，都需要产品决定：
+① 规则只匹配标题（实测 96ms，语义变化）；② 预计算 `search_blob` / blocked 集（实测 635ms，
+收益有限）。见第 5 节。
+
 ## 3. 怎么观测（默认全关）
 
 ```bash

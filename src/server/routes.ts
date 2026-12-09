@@ -1,7 +1,7 @@
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { catalogWithStatus, deleteProvider, exportAllProviders, exportProvider, importProviders, installCatalogEntry, listProviderRows, saveProvider, searchExternal, testProvider } from "./external/index.ts";
-import { all, get, run, tx, dbRevision, type SqlValue } from "./db.ts";
+import { all, get, run, tx, dbRevision, excludeTempWritesFromRevision, DEDUP_BUCKET_EXPR, type SqlValue } from "./db.ts";
 import { randomToken } from "./crypto.ts";
 import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed } from "./security.ts";
 import { hashPassword, validateLocalUsername, validatePassword } from "./password.ts";
@@ -627,6 +627,23 @@ type ClusterPoolRow = {
  * `idx_items_active_group_time(status, kind, category, 时间)`，130 组全量冷建 8ms（64x）。
  * 语义完全等价：`x IS ?` 在 ? 为 NULL 时等于 `x IS NULL`，非 NULL 时等于 `x = ?`。
  */
+/**
+ * 聚类的分组列：v49 起是物化列 `dedup_bucket`（虚拟生成列 + 索引），老库退回原表达式。
+ *
+ * 为什么要物化：`PARTITION BY title_key, <CASE WHEN … julianday(…) …> END>` 里带表达式，
+ * 索引完全用不上，规划器只能全表扫 + 全量排序。生产实测那条窗口 1604ms / 1354ms。
+ * 物化之后 `(status, title_key, dedup_bucket, score DESC, id)` 这个索引能同时喂饱
+ * 「分区」和「组内排序」，窗口顺着索引流式跑完，不需要临时 B-Tree。
+ */
+let dedupBucketReady: boolean | null = null;
+function dedupBucketSql(): string {
+  if (dedupBucketReady === null) {
+    dedupBucketReady = Boolean(
+      get<{ one: number }>("SELECT 1 AS one FROM pragma_table_xinfo('items') WHERE name = 'dedup_bucket'"),
+    );
+  }
+  return dedupBucketReady ? "dedup_bucket" : DEDUP_BUCKET_EXPR;
+}
 export function clusterPoolPredicate(
   kind: string | null | undefined,
   category: string | null | undefined,
@@ -1476,39 +1493,51 @@ export function registerApi(app: Hono) {
      * 与「对全部行分组」得到的分组完全一致 —— 这是等价改写，不是近似。
      * 实测 19522 行：107.6ms → 44.8ms，且结果逐条相同（都是 14531）。
      */
-    let mergeCount: { sql: string; params: SqlValue[] } | null = null;
+    /**
+     * 一次请求只开一次窗：把「代表条目」物化进临时表，计数与取数共用同一份。
+     *
+     * 以前是两条语句各自开一遍窗 —— 计数里一遍，列表的 `id IN (子查询)` 里再一遍。
+     * 开窗本身不贵，贵的是它**迫使 SQLite 把带屏蔽词的整个过滤集扫一遍**：列表本来可以顺着
+     * `idx_items_active_time` 拿到 LIMIT 就停（实测 26ms），一旦套上 `id IN (窗口)` 就必须
+     * 全量扫完再排序（实测 2828ms，30 条屏蔽词、2 万行）。
+     *
+     * 现在：
+     *   1. 一条 INSERT…SELECT 做规则过滤 + 开窗，把「算得上一条」的 id（`rn=1` 的代表，
+     *      以及标题太短不参与合并的行）落进 temp 表；
+     *   2. 计数直接数 temp 表（O(1) 级别）；
+     *   3. 列表按 id 取数，重新拿到「顺着时间索引、够 240 条就停」的能力。
+     *
+     * temp 表写在连接上但**不影响 `dbRevision()`**：写完调用一次
+     * `excludeTempWritesFromRevision()`，否则 10 秒响应缓存会被每个请求打穿。
+     */
     if (merge) {
-      // 代表条目只算一次：旧写法是逐行相关子查询（每行都要重跑一遍全表过滤 + 排序），5000 行时单次请求要 2-13 秒。
-      // 现在改成一次窗口函数：按 title_key + 48 小时时间桶分组，每组取 score 最高的一条当代表。
-      const groupKey = "CASE WHEN category = 'game' THEN 'game' ELSE CAST(julianday(COALESCE(published_at, first_seen_at)) / 2 AS INTEGER) END";
-const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
+      const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
+      // v49 起时间桶是物化列（虚拟生成列 + 索引），PARTITION BY 能顺着索引流式跑，不再全量排序
+      const groupKey = dedupBucketSql();
       const innerClause = where.length ? `${where.join(" AND ")} AND ` : "";
-      mergeCount = {
-        sql: `SELECT COUNT(*) AS n FROM (
-                SELECT CASE WHEN ${keyOk} THEN 1 ELSE 0 END AS keyed,
-                       ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
-                  FROM items WHERE ${innerClause}1 = 1
-              ) WHERE keyed = 0 OR rn = 1`,
-        params: [...params],
-      };
-      // 注意：SQL 层只按 title_key 收敛（可走 idx_items_title_key 索引）。
-      // canonical_id 的跨措辞聚类交给下面的 JS TitleDeduper（它已接收 canonicalId），
-      // 不要放进 PARTITION BY —— 表达式分组会让索引失效，全表排序会阻塞事件循环。
-      where.push(
-        `(title_key IS NULL OR title_key = '' OR LENGTH(CAST(title_key AS BLOB)) < 6 OR id IN (
-           SELECT rid FROM (
-             SELECT id AS rid, ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
-               FROM items WHERE ${innerClause}${keyOk}
-           ) WHERE rn = 1))`,
+      run("DROP TABLE IF EXISTS temp.radar_list_reps");
+      run("CREATE TEMP TABLE radar_list_reps(id INTEGER PRIMARY KEY)");
+      run(
+        `INSERT INTO radar_list_reps(id)
+           SELECT id FROM (
+             SELECT id, CASE WHEN ${keyOk} THEN 1 ELSE 0 END AS keyed,
+                    ROW_NUMBER() OVER (PARTITION BY title_key, ${groupKey} ORDER BY score DESC, id ASC) AS rn
+               FROM items WHERE ${innerClause}1 = 1
+           ) WHERE keyed = 0 OR rn = 1`,
+        ...params,
       );
-      // 子查询复用上面同一批过滤条件，参数按 SQL 文本顺序再排一遍
-      params.push(...params.slice());
+      excludeTempWritesFromRevision();
     }
-    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const clause = merge
+      ? "WHERE id IN (SELECT id FROM radar_list_reps)"
+      : where.length
+        ? `WHERE ${where.join(" AND ")}`
+        : "";
+    const listParams: SqlValue[] = merge ? [] : params;
     const order = SORTS[effectiveSort] ?? SORTS.newest;
-    const rawTotal = mergeCount
-      ? get<{ n: number }>(mergeCount.sql, ...mergeCount.params)?.n ?? 0
-      : get<{ n: number }>(`SELECT COUNT(*) AS n FROM items ${clause}`, ...params)?.n ?? 0;
+    const rawTotal = merge
+      ? get<{ n: number }>("SELECT COUNT(*) AS n FROM radar_list_reps")?.n ?? 0
+      : get<{ n: number }>(`SELECT COUNT(*) AS n FROM items ${clause}`, ...listParams)?.n ?? 0;
 
     if (!merge) {
       const rows = all<ItemRow>(
@@ -1535,7 +1564,7 @@ const keyOk = "LENGTH(CAST(title_key AS BLOB)) >= 6";
 const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     const candidates = all<ItemRow>(
       `SELECT ${LIST_COLUMNS} FROM items ${clause} ORDER BY ${order} LIMIT ?`,
-      ...params,
+      ...listParams,
       fetchLimit,
     );
 

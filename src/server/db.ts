@@ -798,6 +798,21 @@ const MIGRATIONS: MigrationEntry[] = [
    * 测试会把 PRAGMA user_version 回拨后重放整条迁移链，重放时只会空转。
    */
   guarded(repairItemsReadPathIndexes),
+  /**
+   * v49：聚类时间桶物化成一列（虚拟生成列）+ 索引。
+   *
+   * 列表的「代表条目」窗口是
+   *   ROW_NUMBER() OVER (PARTITION BY title_key, CASE WHEN category='game' THEN 'game'
+   *     ELSE CAST(julianday(COALESCE(published_at, first_seen_at)) / 2 AS INTEGER) END
+   *     ORDER BY score DESC, id ASC)
+   * PARTITION BY 里带表达式 → 索引完全用不上，只能全表扫 + 全量排序。生产实测这一条
+   * 1604ms（计数）与 1354ms（取数），占一次裸请求的 79%。
+   *
+   * 用**虚拟生成列**而不是普通列：写路径不用维护（任何 INSERT/UPDATE 自动算），
+   * 老库也不需要回填；索引里存的是算好的值，所以 PARTITION BY / GROUP BY 都能吃索引。
+   * `game` 类不分时间桶（喜加一寿命长），映射成 -1 与日期桶（恒为正）区分开。
+   */
+  guarded(repairItemsDedupBucket),
 ];
 
 /**
@@ -1141,6 +1156,32 @@ function repairItemsLikedColumn(conn: DatabaseSync): void {
     conn.exec("ALTER TABLE items ADD COLUMN liked INTEGER NOT NULL DEFAULT 0");
   }
 }
+
+/** items.dedup_bucket 的表达式（虚拟生成列的定义；SQL 里能直接引用的地方就用这一列）。 */
+export const DEDUP_BUCKET_EXPR =
+  "CASE WHEN category = 'game' THEN -1 ELSE CAST(julianday(COALESCE(published_at, first_seen_at)) / 2 AS INTEGER) END";
+
+/**
+ * v49：把聚类时间桶物化成一列，并给「(status, title_key, 桶, 分数, id)」建索引。
+ *
+ * 幂等：生成列**不会**出现在 `PRAGMA table_info` 里（它是 hidden 列），所以用 `table_xinfo` 判断；
+ * 索引照旧 `CREATE INDEX IF NOT EXISTS`。重放（测试回拨 user_version）只会空转。
+ */
+function repairItemsDedupBucket(conn: DatabaseSync): void {
+  const exists = (conn.prepare("PRAGMA table_xinfo(items)").all() as { name: string }[]).some(
+    (r) => r.name === "dedup_bucket",
+  );
+  if (!exists) {
+    conn.exec(
+      `ALTER TABLE items ADD COLUMN dedup_bucket INTEGER GENERATED ALWAYS AS (${DEDUP_BUCKET_EXPR}) VIRTUAL`,
+    );
+  }
+  // 分区列 + 组内排序都在索引里：窗口可以顺着索引流式跑完，不需要 USE TEMP B-TREE FOR ORDER BY
+  conn.exec(
+    "CREATE INDEX IF NOT EXISTS idx_items_title_bucket ON items(status, title_key, dedup_bucket, score DESC, id) WHERE deleted_at IS NULL",
+  );
+}
+
 
 /**
  * user_item_states.liked —— 公开站点赞信号（v40；v44 补列时也走这里）。
@@ -1495,12 +1536,29 @@ export function closeDb(): void {
   db = null;
 }
 
-/** O(1) 版本号：覆盖本连接写入、外部 CLI 写入及数据库重新打开。 */
+/**
+ * O(1) 版本号：覆盖本连接写入、外部 CLI 写入及数据库重新打开。
+ *
+ * `total_changes()` 是**连接级**计数，连临时表（TEMP）的写入也算进去。列表请求会把「代表条目」
+ * 物化进一张临时表（一次请求只开一次窗），那会让 revision 每个请求都变一次，10 秒的响应缓存
+ * 就被永久打穿。所以这里减掉一个显式基线：写完临时表后调用 `excludeTempWritesFromRevision()`
+ * 记下当前值，revision 只反映主库的写入。主库的真实写入依旧会抬高这个差值。
+ */
 export function dbRevision(): string {
   const conn = getDb();
   const local = conn.prepare("SELECT total_changes() AS n").get() as { n: number };
   const external = conn.prepare("PRAGMA data_version").get() as { data_version: number };
-  return `${dbGeneration}:${local.n}:${external.data_version}`;
+  return `${dbGeneration}:${Math.max(0, local.n - tempWriteBaseline)}:${external.data_version}`;
+}
+
+/** 临时表写入之后的基线：让 `total_changes` 里的这部分不计入 `dbRevision()`。 */
+let tempWriteBaseline = 0;
+
+/** 把「当前 total_changes」记成基线（调用点：写完临时表立刻调用一次）。 */
+export function excludeTempWritesFromRevision(): void {
+  const conn = getDb();
+  const local = conn.prepare("SELECT total_changes() AS n").get() as { n: number };
+  tempWriteBaseline = local.n;
 }
 
 export type SqlValue = string | number | bigint | null | Uint8Array;
