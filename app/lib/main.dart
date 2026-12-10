@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'api.dart';
 import 'app_state.dart';
+import 'auth_links.dart';
 import 'pages/feed_page.dart';
 import 'pages/login_page.dart';
 import 'widgets/error_view.dart';
@@ -17,11 +19,13 @@ void main() {
 /// → 首屏。没拿到站点信息或频道配置时不进列表：拿出厂频道硬猜会让「切了频道但列表不对」
 /// 这种问题变得很难查。
 class RadarApp extends StatefulWidget {
-  const RadarApp({super.key, this.state});
+  const RadarApp({super.key, this.state, this.links});
 
   /// 测试注入用；为空时按本地偏好现场创建。
   final AppState? state;
 
+  /// 冷启动时接手登录回调的来源（测试注入用）；为空时走平台通道。
+  final AuthLinkSource? links;
   @override
   State<RadarApp> createState() => _RadarAppState();
 }
@@ -40,6 +44,7 @@ class _RadarAppState extends State<RadarApp> {
     if (injected != null) {
       setState(() => _state = injected);
       await injected.start();
+      await _consumeAuthLink(injected);
       return;
     }
     final state = await AppState.create();
@@ -49,6 +54,22 @@ class _RadarAppState extends State<RadarApp> {
     }
     setState(() => _state = state);
     await state.start();
+    await _consumeAuthLink(state);
+  }
+
+  /// 冷启动也可能由登录回调的 deep link 触发：浏览器里授权完，系统可能已经把 App 杀了。
+  /// App 还活着时由登录页自己轮询（见 LoginPage 的 _pollPendingLink），这里只补冷启动这一条。
+  /// 换失败就静默：用户重新点一次登录即可，没必要在首屏弹一个他没法处理的错误。
+  Future<void> _consumeAuthLink(AppState state) async {
+    try {
+      final link = await (widget.links ?? const PlatformAuthLinkSource()).takePending();
+      if (link == null) return;
+      final callback = parseAuthCallback(link);
+      if (callback == null || !callback.hasCode) return;
+      await state.completeThirdPartyLogin(callback.code!);
+    } on ApiFailure catch (error) {
+      debugPrint('登录回调没接上：${error.message}');
+    }
   }
 
   @override

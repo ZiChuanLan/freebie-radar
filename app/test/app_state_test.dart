@@ -117,6 +117,9 @@ class _LoginRequiredApi implements RadarApi {
   Future<AppUser> login(String username, String password) => inner.login(username, password);
 
   @override
+  Future<AppUser> completeThirdPartyLogin(String code) => inner.completeThirdPartyLogin(code);
+
+  @override
   Future<void> logout() => inner.logout();
 
   @override

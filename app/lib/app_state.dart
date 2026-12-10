@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
 import 'app_config.dart';
+import 'auth_links.dart';
 import 'models.dart';
 import 'storage.dart';
 
@@ -152,6 +153,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     return user;
   }
+
+  /// 第三方登录的发起地址：登录页拿它去开系统浏览器。
+  String thirdPartyLoginUrl(String provider) => buildThirdPartyLoginUrl(_baseUrl, provider);
+
+  /// 第三方登录的最后一步：deep link 里的一次性交接码换会话。
+  ///
+  /// 换完必须重新拉 bootstrap：`isAdmin`、游客隐藏分类、登录墙状态都在那份回包里，
+  /// 只把用户对象塞进内存会让「已登录但界面还按游客渲染」。
+  Future<AppUser> completeThirdPartyLogin(String code) async {
+    final user = await _api.completeThirdPartyLogin(code);
+    await _loadBootstrap();
+    notifyListeners();
+    return user;
+  }
+
+  /// 站点要求的 LINUX DO 最低信任等级：只用来把服务端的拒绝写成具体文案。
+  int get minTrustLevel => _bootstrap?.minTrustLevel ?? 0;
 
   Future<void> logout() async {
     await _api.logout();

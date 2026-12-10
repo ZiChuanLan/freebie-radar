@@ -22,6 +22,14 @@ class FakeRadarApi implements RadarApi {
   bool loggedIn = false;
   AppUser? user;
 
+  /// 站点配了哪些第三方登录方式（登录页据此决定显示几个入口）。
+  bool oauthConfigured = false;
+  bool githubConfigured = false;
+  int minTrustLevel = 0;
+
+  /// 第三方登录换会话时收到的交接码，按顺序记录。
+  final List<String> exchangedCodes = [];
+
   /// 抛错开关：设置后对应接口直接抛 [ApiFailure]。
   String? bootstrapError;
   String? taxonomyError;
@@ -48,6 +56,9 @@ class FakeRadarApi implements RadarApi {
       isAdmin: false,
       user: loggedIn ? (user ?? const AppUser(id: 1, username: 'tester', name: '测试账号')) : null,
       guestHiddenCategories: siteMode == 'public' ? const ['pan', 'course'] : const [],
+      oauthConfigured: oauthConfigured,
+      githubConfigured: githubConfigured,
+      minTrustLevel: minTrustLevel,
     );
   }
 
@@ -96,6 +107,18 @@ class FakeRadarApi implements RadarApi {
     if (password == 'wrong') throw const ApiFailure('HTTP 401 Unauthorized\n/api/auth/password/login\n\n用户名或密码错误');
     loggedIn = true;
     final logged = AppUser(id: 1, username: username);
+    user = logged;
+    return logged;
+  }
+
+  @override
+  Future<AppUser> completeThirdPartyLogin(String code) async {
+    exchangedCodes.add(code);
+    if (code == 'expired') {
+      throw const ApiFailure('HTTP 401 Unauthorized\nhttp://radar.test/api/auth/app/exchange\n\n登录凭证已过期，请重新登录');
+    }
+    loggedIn = true;
+    final logged = AppUser(id: 9, username: 'oauth-user');
     user = logged;
     return logged;
   }

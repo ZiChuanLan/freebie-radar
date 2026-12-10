@@ -67,6 +67,10 @@ abstract class RadarApi {
   /// 账号密码登录。[password] 只在这一次请求里出现，不落盘。
   Future<AppUser> login(String username, String password);
 
+  /// 第三方登录（LINUX DO / GitHub）的最后一步：拿 deep link 里的一次性交接码换会话。
+  /// 服务端核销后下发 `radar_session` Cookie，与账号密码登录同权。
+  Future<AppUser> completeThirdPartyLogin(String code);
+
   Future<void> logout();
 
   /// 写个人状态：收藏 / 已读 / 关闭（hidden）。
@@ -140,6 +144,16 @@ class HttpRadarApi implements RadarApi {
       '/api/auth/password/login',
       body: {'username': username, 'password': password},
     );
+    final user = decoded['user'];
+    if (user is! Map<String, dynamic>) {
+      throw ApiFailure('登录回包里没有 user\n$_lastUri');
+    }
+    return AppUser.fromJson(user);
+  }
+
+  @override
+  Future<AppUser> completeThirdPartyLogin(String code) async {
+    final decoded = await _json('POST', '/api/auth/app/exchange', body: {'code': code});
     final user = decoded['user'];
     if (user is! Map<String, dynamic>) {
       throw ApiFailure('登录回包里没有 user\n$_lastUri');

@@ -842,6 +842,29 @@ const MIGRATIONS: MigrationEntry[] = [
       CREATE INDEX IF NOT EXISTS idx_blocked_keyword_items_rule ON blocked_keyword_items(rule_id);
     `);
   }),
+  /**
+   * v51：App 端第三方登录的一次性交接码（表 `app_auth_codes`）。
+   *
+   * 为什么需要这张表：App 用系统浏览器做完 OAuth 之后，会话 Cookie 留在浏览器的 Cookie 罐里，
+   * App 自己拿不到；而把**会话 ID** 直接塞进 deep link 又等于「截获一次链接 = 永久登录」。
+   * 折中做法是发一个 2 分钟、只能用一次的 code，App 用它 POST /api/auth/app/exchange 换会话。
+   *
+   * 只存 `code_hash`（sha256）：库被读走也换不出会话；`used_at` 是单次使用的判据，
+   * 核销走一条带 `used_at IS NULL` 条件的 UPDATE，并发重放只有一个能成功。
+   * 新表用 `CREATE TABLE IF NOT EXISTS`，回拨 user_version 重放只会空转。
+   */
+  guarded((conn) => {
+    conn.exec(`
+      CREATE TABLE IF NOT EXISTS app_auth_codes (
+        code_hash  TEXT PRIMARY KEY,
+        user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_at    TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_app_auth_codes_expiry ON app_auth_codes(expires_at);
+    `);
+  }),
 ];
 /**
  * 迁移链的段数 = 最新 user_version。

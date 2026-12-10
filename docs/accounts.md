@@ -232,6 +232,34 @@ GitHub OAuth App 里的 Redirect URI 必须与上面**逐字符一致**（末尾
 - 内部用负数 id 做命名空间，两个渠道的用户 id 不会撞车
 - 邀请码、名额上限、登录开关、封禁对两个渠道一视同仁
 
+
+### App 端第三方登录（deep link 交接）
+
+Android 客户端（`app/`）也能用这两个渠道登录，复用的就是上面这两个 OAuth 应用 ——
+**不需要新建 OAuth App，也不用给第三方再注册回调**。
+
+流程：App 用系统浏览器打开 `/api/auth/linuxdo/login?app=1`（或 `.../github/login?app=1`），
+服务端把「这次是 App 发起的」写进签名的 `radar_oauth_state` Cookie；回调成功后 302 到
+
+```
+radar://auth/callback?code=<一次性交接码>&provider=linuxdo|github
+```
+
+App 拿 `code` 调 `POST /api/auth/app/exchange` 换回同一个 `radar_session` Cookie。
+失败则 302 到 `radar://auth/callback?error=<锚点>`（`login-trust` / `login-banned` / `invite-required` …）。
+
+| 项 | 做法 |
+| --- | --- |
+| 交接码 | 32 字节随机，库里只存 `sha256`；**2 分钟**过期 |
+| 一次性 | 核销走 `UPDATE app_auth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL`，`changes === 1` 才算成功，重放与并发只有一个能过 |
+| 会话不进链接 | deep link 里只有交接码，链接被别的 App 截获也只能拿到一个很快作废的 code |
+| 管理权限 | 与 OAuth 一致：**不构成管理员**，管理区仍然只认 `ADMIN_TOKEN` |
+| 登录关闭 | `/api/auth/app/exchange` 先看 `loginEnabled`，维护模式下 403 |
+| 限流 | 按来源 IP 20 次/分钟（`limitClientAction`） |
+| 清理 | 过期与已核销的行跟过期会话一起清（`purgeExpiredAppCodes`，12 小时一轮） |
+| 迁移 | v51 新建 `app_auth_codes` 表（`CREATE TABLE IF NOT EXISTS`，回拨 `user_version` 重放安全） |
+
+`?app=1` 只是让服务端知道「回哪里」，网页那边不加这个参数时行为与改动前逐字一致。
 ### 注册名额上限
 
 后台「访问控制 → 注册名额上限」，`0` 表示不限。满了之后：
