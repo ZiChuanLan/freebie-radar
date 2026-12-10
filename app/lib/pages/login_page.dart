@@ -98,20 +98,32 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     if (_submitting || _awaiting != null) return;
     final state = AppScope.read(context);
     final opener = widget.openUrl ?? _openInBrowser;
+
+    // 「正在发起授权」必须在**第一个 await 之前**同步置位：
+    // 连点两个入口时，第二次点击要在这里就被挡住。否则两次各自生成 verifier 落盘，
+    // 存储里只剩最后一个，先回来的那条授权会因为 verifier 对不上被服务端拒掉，
+    // 用户看到的是莫名其妙的「登录失败」。
+    setState(() {
+      _error = null;
+      _awaiting = provider;
+    });
+
     // PKCE：先让 AppState 生成 verifier 并落盘，再拿它算出的 challenge 去开浏览器
     final String url;
     try {
       url = await state.beginThirdPartyLogin(provider);
     } on ApiFailure catch (error) {
       if (!mounted) return;
-      setState(() => _error = error.message);
+      // 凭据没存成 / 地址没拼出来：把状态放回去，让用户能重试
+      setState(() {
+        _awaiting = null;
+        _error = error.message;
+      });
       return;
     }
-    if (!mounted) return;
-    setState(() {
-      _error = null;
-      _awaiting = provider;
-    });
+    // 等落盘期间用户点了「取消」：凭据已经写好，但不要再把浏览器拉起来
+    if (!mounted || _awaiting != provider) return;
+
     _timeout?.cancel();
     _timeout = Timer(_callbackTimeout, () {
       if (!mounted || _awaiting == null) return;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -42,6 +43,7 @@ Future<(AppState, List<Uri>)> pumpLogin(
   FakeRadarApi api, {
   AuthLinkSource? links,
   bool browserOpens = true,
+  PkceVerifierStore Function(String siteKey)? verifierFactory,
 }) async {
   final opened = <Uri>[];
   final state = AppState(
@@ -50,7 +52,7 @@ Future<(AppState, List<Uri>)> pumpLogin(
     apiFactory: (_, _) => api,
     sessionFactory: (_) => MemorySessionCookieStore(),
     // PKCE verifier 在测试里放内存，不碰 flutter_secure_storage 的平台通道
-    verifierFactory: (_) => MemoryPkceVerifierStore(),
+    verifierFactory: verifierFactory ?? (_) => MemoryPkceVerifierStore(),
   );
   await state.start();
   await tester.pumpWidget(
@@ -185,4 +187,104 @@ void main() {
     expect(find.textContaining('打不开浏览器'), findsOneWidget);
     expect(find.textContaining('正在等浏览器'), findsNothing);
   });
+  testWidgets('连点两个入口只发起一次授权：一次写入、一次开浏览器（不再互相覆盖 verifier）', (tester) async {
+    final api = FakeRadarApi()
+      ..oauthConfigured = true
+      ..githubConfigured = true;
+    // 让 verifier 的写入挂起，复制「第一次点完还在落盘，用户又点了第二个入口」
+    final store = GatedVerifierStore();
+    final (_, opened) = await pumpLogin(tester, api, verifierFactory: (_) => store, links: FakeAuthLinkSource());
+
+    await tester.tap(find.text('用 LINUX DO 登录'));
+    await tester.pump();
+    expect(store.writes, 1, reason: '第一次点击已经开始写 verifier');
+
+    // 写入还在途时点第二个入口：必须被挡住，不能再去生成第二个 verifier
+    await tester.tap(find.text('用 GitHub 登录'));
+    await tester.pump();
+    expect(store.writes, 1, reason: '第二次点击不该再写一个 verifier');
+
+    store.release();
+    await tester.pumpAndSettle();
+
+    expect(store.writes, 1, reason: '一次授权只对应一个 verifier');
+    expect(opened.length, 1, reason: '一次授权只该拉起一次浏览器');
+    expect(opened.single.path, '/api/auth/linuxdo/login', reason: '发起的是先点的那条渠道');
+    expect(opened.single.queryParameters['challenge'], hasLength(43));
+
+    // 收尾：让 3 分钟的授权超时自然触发，别把定时器留在测试里
+    await tester.pump(const Duration(minutes: 3, seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('授权超时'), findsOneWidget);
+  });
+
+  testWidgets('发起阶段失败会释放状态：提示原因，再点一次能成功', (tester) async {
+    final api = FakeRadarApi()..oauthConfigured = true;
+    final store = FlakyVerifierStore();
+    final (_, opened) = await pumpLogin(tester, api, verifierFactory: (_) => store, links: FakeAuthLinkSource());
+
+    await tester.tap(find.text('用 LINUX DO 登录'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('无法保存登录凭据'), findsOneWidget);
+    expect(find.textContaining('正在等浏览器'), findsNothing, reason: '失败后不能停在等待态');
+    expect(opened, isEmpty, reason: '凭据没落盘就不该把浏览器拉起来');
+
+    // 状态已释放：同一条入口能再点一次，并真的发起授权
+    await tester.tap(find.text('用 LINUX DO 登录'));
+    await tester.pumpAndSettle();
+
+    expect(store.writes, 2);
+    expect(opened.length, 1, reason: '重试才拉起浏览器');
+    expect(find.textContaining('无法保存登录凭据'), findsNothing, reason: '重试时旧错误要清掉');
+
+    // 同上：等超时自然收尾
+    await tester.pump(const Duration(minutes: 3, seconds: 1));
+    await tester.pumpAndSettle();
+  });
+}
+
+/// 写入会挂起，`release()` 之后才完成——用来复制「第一次点击还在落盘」的窗口。
+class GatedVerifierStore implements PkceVerifierStore {
+  final _gate = Completer<void>();
+  int writes = 0;
+  String? _value;
+
+  void release() {
+    if (!_gate.isCompleted) _gate.complete();
+  }
+
+  @override
+  Future<void> write(String verifier) async {
+    writes += 1;
+    await _gate.future;
+    _value = verifier;
+  }
+
+  @override
+  Future<String?> take() async {
+    final value = _value;
+    _value = null;
+    return value;
+  }
+}
+
+/// 第一次写入直接失败，之后正常——用来验证「失败后状态释放、能重试」。
+class FlakyVerifierStore implements PkceVerifierStore {
+  int writes = 0;
+  String? _value;
+
+  @override
+  Future<void> write(String verifier) async {
+    writes += 1;
+    if (writes == 1) throw const ApiFailure('无法保存登录凭据（测试注入）');
+    _value = verifier;
+  }
+
+  @override
+  Future<String?> take() async {
+    final value = _value;
+    _value = null;
+    return value;
+  }
 }

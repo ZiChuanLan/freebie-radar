@@ -195,6 +195,9 @@ class AppState extends ChangeNotifier {
   ///
   /// verifier 必须落盘（secure storage）而不是只放内存：浏览器授权期间系统可能把 App 杀掉，
   /// 冷启动由 deep link 拉起来时还要拿它去兑换。
+  ///
+  /// 注意这里**不是重入安全的**：两次并发调用会各写一个 verifier，后者覆盖前者。
+  /// 串行化由调用方负责（登录页在第一个 await 之前就置位「正在发起」，连点只会发一次）。
   Future<String> beginThirdPartyLogin(String provider) async {
     final pair = createPkcePair();
     await _verifiers.write(pair.verifier);
