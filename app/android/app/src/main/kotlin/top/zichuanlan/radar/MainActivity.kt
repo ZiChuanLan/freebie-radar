@@ -39,6 +39,9 @@ class MainActivity : FlutterActivity() {
                     "takePendingLink" -> {
                         val link = pendingLink
                         pendingLink = null
+                        // 同时清掉 Activity 的 Intent data：Activity 被系统重建（旋转、进程回收后恢复）
+                        // 会重新走 onCreate 再读一次同一个链接，那就成了一条回调用两次。
+                        intent?.data = null
                         result.success(link)
                     }
                     else -> result.notImplemented()

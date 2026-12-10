@@ -865,6 +865,22 @@ const MIGRATIONS: MigrationEntry[] = [
       CREATE INDEX IF NOT EXISTS idx_app_auth_codes_expiry ON app_auth_codes(expires_at);
     `);
   }),
+  /**
+   * v52：给交接码补 PKCE 绑定（`app_auth_codes.code_challenge`）。
+   *
+   * v51 的交接码只能证明「有人完成了 OAuth」，证明不了「兑换它的就是发起授权的那台 App」：
+   * `radar://` 这个 scheme 谁都能在 Android 上声明，码被别的 App 抢走就能换到 30 天会话。
+   * 所以发起登录时 App 用 `code_verifier` 算出 S256 challenge 塞进 start 请求，
+   * 服务端把 challenge 与码一起存，兑换时必须交回 verifier 且 hash 对得上才核销。
+   *
+   * v51 已经推到 PR head 上（可能有人跑过），按「已发布迁移只追加」的规矩：不改 v51，
+   * 这里补列。没有 challenge 的旧码一律拒绝（它们 2 分钟就过期，不影响任何人）。
+   * `ALTER TABLE ADD COLUMN` 没有 IF NOT EXISTS，所以走列存在性检查，回拨重放也安全。
+   */
+  guarded((conn) => {
+    if (tableColumns(conn, "app_auth_codes").includes("code_challenge")) return;
+    conn.exec("ALTER TABLE app_auth_codes ADD COLUMN code_challenge TEXT");
+  }),
 ];
 /**
  * 迁移链的段数 = 最新 user_version。

@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:radar/api.dart';
@@ -7,20 +10,7 @@ import 'package:radar/pages/login_page.dart';
 import 'package:radar/storage.dart';
 
 import 'support/fake_api.dart';
-
-/// 按顺序吐出「已经到达 App」的回调链接；没有就返回 null。
-class FakeAuthLinkSource implements AuthLinkSource {
-  FakeAuthLinkSource([List<Uri>? links]) : _queue = [...?links];
-
-  final List<Uri> _queue;
-  int calls = 0;
-
-  @override
-  Future<Uri?> takePending() async {
-    calls += 1;
-    return _queue.isEmpty ? null : _queue.removeAt(0);
-  }
-}
+import 'support/fake_links.dart';
 
 /// 宿主页：登录页是 push 出来的（第 2 条路由），登录成功后才 pop 得回去。
 class _Host extends StatelessWidget {
@@ -59,6 +49,8 @@ Future<(AppState, List<Uri>)> pumpLogin(
     baseUrl: 'http://radar.test',
     apiFactory: (_, _) => api,
     sessionFactory: (_) => MemorySessionCookieStore(),
+    // PKCE verifier 在测试里放内存，不碰 flutter_secure_storage 的平台通道
+    verifierFactory: (_) => MemoryPkceVerifierStore(),
   );
   await state.start();
   await tester.pumpWidget(
@@ -109,7 +101,12 @@ void main() {
 
     await tester.tap(find.text('用 LINUX DO 登录'));
     await tester.pump();
-    expect(opened.single.toString(), 'http://radar.test/api/auth/linuxdo/login?app=1');
+    final openedUrl = opened.single;
+    expect(openedUrl.path, '/api/auth/linuxdo/login');
+    expect(openedUrl.queryParameters['app'], '1');
+    // PKCE：challenge 必须是 43 字符的 base64url，服务端才收
+    final challenge = openedUrl.queryParameters['challenge'] ?? '';
+    expect(challenge, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
     // 在等浏览器：页面上有明确的状态，不是静默无反应
     expect(find.textContaining('正在等浏览器'), findsOneWidget);
 
@@ -118,6 +115,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.exchangedCodes, ['one-time-code']);
+    // 兑换时交回的 verifier 与开浏览器时那个 challenge 必须是一对，
+    // 否则服务端（PKCE 校验）会拒，这里在客户端就把这层关系钉住
+    final sentChallenge = base64Url
+        .encode(sha256.convert(utf8.encode(api.exchangedVerifiers.single)).bytes)
+        .replaceAll('=', '');
+    expect(sentChallenge, challenge);
     expect(state.isLoggedIn, isTrue);
     expect(find.text('用 LINUX DO 登录'), findsNothing, reason: '登录成功后登录页应该关掉了');
   });

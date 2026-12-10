@@ -110,19 +110,33 @@ class RootScreen extends StatelessWidget {
     if (state.loading) {
       return _Splash(message: '正在连接 ${state.baseUrl}');
     }
-    final error = state.bootstrapError ?? state.taxonomyError;
-    if (state.bootstrap == null || state.taxonomy == null) {
+    // 顺序有讲究：登录墙下的游客本来就不该有词表（`/api/taxonomy` 会 401），
+    // 所以先按 bootstrap 判「要不要登录」，再要求词表。反过来的话首屏会先落到「初始化失败」。
+    if (state.bootstrap == null) {
+      final error = state.bootstrapError;
       return Scaffold(
         appBar: AppBar(title: const Text('资源雷达')),
         body: ErrorView(
           title: '初始化失败',
-          message: error ?? '站点信息或频道配置没有取到，也没有错误原文（不应该发生）',
+          message: error ?? '站点信息没有取到，也没有错误原文（不应该发生）',
           onRetry: state.reload,
           onEditBaseUrl: () => _editBaseUrl(context, state),
         ),
       );
     }
     if (state.loginRequired) return const LoginGate();
+    if (state.taxonomy == null) {
+      final error = state.taxonomyError;
+      return Scaffold(
+        appBar: AppBar(title: const Text('资源雷达')),
+        body: ErrorView(
+          title: '初始化失败',
+          message: error ?? '频道配置没有取到，也没有错误原文（不应该发生）',
+          onRetry: state.reload,
+          onEditBaseUrl: () => _editBaseUrl(context, state),
+        ),
+      );
+    }
     // baseUrl 变了就换一个 FeedController：旧站点的频道与条目一概不留。
     return FeedPage(key: ValueKey(state.baseUrl));
   }

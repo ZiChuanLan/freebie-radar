@@ -1,4 +1,9 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api.dart';
 import 'app_config.dart';
@@ -17,11 +22,118 @@ const String authCallbackPath = '/callback';
 
 /// 在系统浏览器里打开的授权入口。
 ///
-/// `app=1` 让服务端把「这次是 App 发起的」写进签名 state Cookie，
-/// 回调页据此跳回 deep link 而不是网页锚点——所以这个参数不能省。
-String buildThirdPartyLoginUrl(String baseUrl, String provider) {
+/// 两个参数都不能省：
+///   - `app=1` 让服务端把「这次是 App 发起的」写进签名 state Cookie，
+///     回调页据此跳回 deep link 而不是网页锚点；
+///   - `challenge` 是 PKCE 的 S256 挑战。`radar://` 这个 scheme 在 Android 上谁都能声明，
+///     只有把交接码和「发起登录的那台 App」绑起来，码被别人抢走也换不出会话。
+String buildThirdPartyLoginUrl(String baseUrl, String provider, String challenge) {
   final base = AppConfig.normalize(baseUrl);
-  return '$base/api/auth/$provider/login?app=1';
+  return '$base/api/auth/$provider/login?app=1&challenge=$challenge';
+}
+
+/// 一对 PKCE 凭据：verifier 留在本地，challenge 发给服务端。
+class PkcePair {
+  const PkcePair({required this.verifier, required this.challenge});
+
+  final String verifier;
+  final String challenge;
+}
+
+/// 生成 PKCE 凭据（RFC 7636 的 S256）。
+///
+/// verifier = 32 字节随机数的 base64url（43 字符，落在 43~128 的要求内），
+/// challenge = base64url(sha256(verifier))。服务端按同一算法校验，边长对不上就 401。
+PkcePair createPkcePair([Random? random]) {
+  final rng = random ?? Random.secure();
+  final bytes = List<int>.generate(32, (_) => rng.nextInt(256));
+  final verifier = _base64Url(bytes);
+  return PkcePair(verifier: verifier, challenge: _s256(verifier));
+}
+
+String _s256(String verifier) => _base64Url(sha256.convert(utf8.encode(verifier)).bytes);
+
+/// base64url 且不带 `=` 填充：服务端按 43 字符定长校验 challenge。
+String _base64Url(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
+
+/// PKCE verifier 的存放位置。
+///
+/// 必须落盘而不是只放内存：系统可能在浏览器授权期间把 App 杀掉，
+/// 冷启动靠 deep link 拉起来时还得把 verifier 交回去换会话。
+abstract class PkceVerifierStore {
+  Future<void> write(String verifier);
+
+  /// 取走并清掉（同一条 verifier 不会用第二次）。
+  Future<String?> take();
+}
+
+/// 测试与降级用。
+class MemoryPkceVerifierStore implements PkceVerifierStore {
+  String? _value;
+
+  @override
+  Future<void> write(String verifier) async => _value = verifier;
+
+  @override
+  Future<String?> take() async {
+    final value = _value;
+    _value = null;
+    return value;
+  }
+}
+
+/// 走 `flutter_secure_storage`，和会话 cookie 同一层保护（Android Keystore 包钥 + AES-GCM）。
+class SecurePkceVerifierStore implements PkceVerifierStore {
+  SecurePkceVerifierStore({KeyValueStoreLike? store, this.key = 'pkce_verifier'})
+      : _store = store ?? const _SecureStore();
+
+  final KeyValueStoreLike _store;
+  final String key;
+
+  @override
+  Future<void> write(String verifier) => _store.write(key, verifier);
+
+  @override
+  Future<String?> take() async {
+    final value = await _store.get(key);
+    if (value != null) await _store.write(key, null);
+    return value;
+  }
+}
+
+/// 只用到 get/write 两个动作，不把整个 storage.dart 拖进来。
+abstract class KeyValueStoreLike {
+  Future<String?> get(String key);
+
+  Future<void> write(String key, String? value);
+}
+
+class _SecureStore implements KeyValueStoreLike {
+  const _SecureStore();
+
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> get(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String? value) async {
+    try {
+      if (value == null) {
+        await _storage.delete(key: key);
+      } else {
+        await _storage.write(key: key, value: value);
+      }
+    } on Object {
+      // 存不进去不该让登录崩掉：这次还能用，重启后重新登录即可
+    }
+  }
 }
 
 /// 回调地址的解析结果：要么带 code（成功），要么带 error（失败）。
@@ -71,6 +183,8 @@ String describeAuthError(String error, {int minTrustLevel = 0}) {
       return '站点当前已关闭登录。';
     case 'login-unconfigured':
       return '站点没有配置这个登录方式：只能改用账号密码登录。';
+    case 'login-app-challenge':
+      return '客户端与服务端的登录协议不一致（缺少 PKCE 挑战），请升级 App 后重试。';
     case 'login-state-mismatch':
       return '授权状态校验失败（可能开了两个授权窗口），请重新登录。';
     case 'register-closed':

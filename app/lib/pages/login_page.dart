@@ -97,9 +97,17 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   Future<void> _startThirdParty(String provider) async {
     if (_submitting || _awaiting != null) return;
     final state = AppScope.read(context);
-    final uri = Uri.parse(state.thirdPartyLoginUrl(provider));
     final opener = widget.openUrl ?? _openInBrowser;
-
+    // PKCE：先让 AppState 生成 verifier 并落盘，再拿它算出的 challenge 去开浏览器
+    final String url;
+    try {
+      url = await state.beginThirdPartyLogin(provider);
+    } on ApiFailure catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.message);
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       _error = null;
       _awaiting = provider;
@@ -113,7 +121,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       });
     });
 
-    final opened = await opener(uri);
+    final opened = await opener(Uri.parse(url));
     if (!mounted || _awaiting == null) return;
     if (!opened) {
       _timeout?.cancel();
