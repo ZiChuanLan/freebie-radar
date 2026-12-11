@@ -109,7 +109,11 @@ function insertionLineDays(): number {
  * churn 不变量（A：7/30）：插入线以内的条目不该被「清理删掉 → 下一轮又插回来」。
  *
  * 样本 published_at = now − 3 天 < itemDays=7，所以清理计划「过期非福利条目」不该命中它；
- * 第二轮采集必须走 existing（inserted=0），first_seen_at 原样不动。这正是本 PR 要保住的形态。
+ * 第二轮采集必须走 existing（inserted=0），first_seen_at 原样不动。
+ *
+ * 注意分工：样本 published_at = now − 3 天在 7/30 下不碰插入线，因此本用例在**新旧公式下都绿**；
+ * 插入线的公式回归由前面三组参数化用例兜（旧写法 max(keptDays,7) 下 7/30 与 60/180 两组会红）。
+ * 别因为本用例通过就以为公式被守住了 —— 删掉参数化用例时，A 兜不住。
  */
 test("churn 不变量 A（7/30）：插入线以内的条目清理后仍在，再采集走 existing 且 first_seen_at 不变", () => {
   saveRetention({ itemDays: 7, keptDays: 30 });

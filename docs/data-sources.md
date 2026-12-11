@@ -505,7 +505,7 @@ SELECT source_id, hash, updated_at FROM source_seed_versions WHERE source_id = '
 
 紧接着再采一轮：窗口里仍在 7 天插入线以内的帖被重建（`inserted`），更老的记 `stale` —— 于是在 1/5 下库稳定在 3/6/1，永远不会再涨。也就是说 **在 1/5 这套参数下**，`items=1` 的真实含义是「这个节点最近 `keptDays=5` 天只产出过 1 条」，而不是「采集器坏了」；换成 7/30 后两条删除线分别是 7 天（非福利）和 30 天（`ai_keep=1`），口径跟着变，别再拿 5 天去读现在的 `items`。
 
-插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`），与上面两条清理计划对齐：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：7/30 下插入线是 30 天、删除线只有 7 天，落在这 23 天里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗；默认 60/180 时这条缝宽 120 天。
+插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`）。在 `min(itemDays, keptDays) ≥ 7` 的前提下，它与上面两条清理计划对齐（条件与反例见下）：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：7/30 下插入线是 30 天、删除线只有 7 天，落在这 23 天里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗；默认 60/180 时这条缝宽 120 天。
 
 对齐是条件式，不是「两边严格相等」（插入线与清理读的是同一列 `COALESCE(published_at, first_seen_at)`）：
 
