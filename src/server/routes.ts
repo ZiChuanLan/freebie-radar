@@ -3590,7 +3590,12 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       stats: userPushStats(userId),
       quiet: isQuietNow(cfg.settings),
       channel: cfg.settings.deliverVia,
-      ready: cfg.settings.deliverVia === "webhook" ? Boolean(cfg.settings.webhookUrl) : cfg.hasToken && Boolean(cfg.chatId),
+      // app 通道没有必填凭据（投递目标是该用户的在线长连接），恒为就绪
+      ready: cfg.settings.deliverVia === "app"
+        ? true
+        : cfg.settings.deliverVia === "webhook"
+          ? Boolean(cfg.settings.webhookUrl)
+          : cfg.hasToken && Boolean(cfg.chatId),
       caps: { maxPerHour: config.userPushMaxPerHour, maxPerInstant: config.userPushMaxPerInstant },
     });
   });

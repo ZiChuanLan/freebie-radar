@@ -29,7 +29,7 @@
 | `maxPrice` | `null` | 价格上限（`0` 仅完全免费，正数为人民币折算上限，`null` 不限） |
 | `dedupeByTitle` | `true` | 跨源标题聚类去重（若开启 AI 语义去重，推送前还会再做一次同事件防重） |
 | `includePrice` / `includeDeadline` / `includeScore` / `includeObtain` / `includeAiReason` | 均 `true` | 控制推送卡片附带的信息字段 |
-| `deliverVia` / `webhookUrl` / `webhookSecret` | `telegram` | 个人或扩展投递支持 Telegram Bot 或自定义 Webhook（POST JSON + `X-Radar-Secret`） |
+| `deliverVia` / `webhookUrl` / `webhookSecret` | `telegram` | 投递通道：`telegram`（个人 Bot）/ `webhook`（POST JSON + `X-Radar-Secret`）/ `app`（不外发，投给该用户的 App 长连接，见 §5.1） |
 
 ## 3. 多专题路由（`routes`）
 
@@ -56,6 +56,31 @@
 
 - **试算预览与记录**：网页「试算预览与记录」页签可按当前未保存草稿或已保存规则模拟命中条数与拦截分布（不真发消息），底部展示最近投递记录与失败原因；
 - **个人推送（公开站模式）**：登录用户可在个人推送页绑定自己的 Telegram Bot 或 Webhook（如 QQ 桥接 NapCat/Lagrange、Bark、飞书、钉钉、Slack），与全站规则共用去重与调度引擎，但限流、投递记录与阈值完全隔离。详见 [公开站：登录与个人隔离](accounts.md)。
+
+### 5.1 个人推送的 `app` 通道（App 长连接）
+
+`deliverVia: "app"` 是「只走引擎、不外发」的通道，给纯 App 用户用：
+
+- **语义**：静默时段、每小时/单轮频控、标题去重、AI 验真、屏蔽词、多路由分流一个不少，全部仍由既有引擎决定发不发；区别只在最后一步不 POST 到 Telegram / Webhook，而是把条目记为已投递，再由 `broadcastPersonalPush` 推给该用户此刻打开的 App 连接（`GET /api/push/ws`）。
+- **没有必填凭据**：`enabled: true` 不再要求 Bot Token / Chat ID / Webhook 地址，`GET /api/me/push` 的 `ready` 对 app 恒为 `true`。
+- **离线不补发**：连接表只在本进程内存里，关着 App 期间产生并命中的条目**不会**在下次打开时补推。离线（0 条连接）的 app 用户在派发阶段就被跳过 —— 既没有可投递的目标，也能避免 `user_push_deliveries` 堆一批永远读不到的 `queued` 行、白占频控预算。
+- **不会重复**：`enabled = 1` 的用户本来就被全站广播（`broadcastGlobalPush`）排除，同一条只会从这条通道到达一次。
+- **`copyFromGlobal`**：`PATCH /api/me/push` 可带 `copyFromGlobal: true`（请求级开关，不落库）。仅在**同一次请求把 `deliverVia` 设为 `app`** 且该用户**此前没有自定义过筛选口径**时生效 —— 判定标准是 `kinds` / `obtainModes` / `categories` / `instantScore` / `batchScore` 与出厂默认逐项相等；生效时用全站规则覆盖这几项。已有自定义值一律不覆盖（例：`instantScore = 80` 的用户切到 app 后仍是 80）。
+
+> 个人日报（`daily_enabled`）目前仍只投递 Telegram / Webhook，app 通道的用户不会收到个人日报。
+
+#### 回退 app 通道
+
+代码回退 = 删掉 `push.ts` / `user-push.ts` / `routes.ts` 里的 `"app"` 分支。**同时必须改数据**，否则这些人 `enabled = 1` 却没有任何可用通道：他们被全站广播排除，又发不出 Telegram，双向失联。
+
+```sql
+UPDATE user_push_configs
+   SET enabled = 0,
+       settings = json_set(settings, '$.deliverVia', 'telegram')
+ WHERE json_extract(settings, '$.deliverVia') = 'app';
+```
+
+执行时机：**回退代码之前**（或同一维护窗口内先跑 SQL、再上旧代码）。先改数据时旧代码读到的已经是 `telegram`，这些人按「有 enabled 配置但没凭据」被正常跳过，不会误发；反过来先上旧代码，这段时间里他们既收不到全站广播也发不出个人推送。
 
 ## 6. 常用 API
 

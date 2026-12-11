@@ -24,7 +24,7 @@ import { TitleDeduper, type DedupeEntry } from "./enrich/index.ts";
 import type { FreshItem } from "./collectors/index.ts";
 import { postWebhook as sendWebhook, validateWebhookUrl } from "./webhook.ts";
 import { buildCategoryMultipliers, reorderByPreference } from "./personalize.ts";
-import { broadcastPersonalPush, invalidatePersonalPushUserCache, toPushItemPayload } from "./push-ws.ts";
+import { broadcastPersonalPush, invalidatePersonalPushUserCache, pushSocketConnectionCount, toPushItemPayload } from "./push-ws.ts";
 
 /* ------------------------------------------------------------------ *
  * 个人推送配置
@@ -125,12 +125,58 @@ export type UserPushPatch = Partial<PushSettings> & {
   chatId?: string;
   useGlobalBlocks?: boolean;
   dailyEnabled?: boolean;
+  /** 仅本次请求有效（不落库）：切到 app 通道时，用全站规则填未自定义的筛选口径 */
+  copyFromGlobal?: boolean;
 };
+
+/** 顺序无关的集合比较：normalizeKinds 会去重但保留用户提交的顺序。 */
+function sameRuleSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((v) => b.includes(v));
+}
+
+/**
+ * 「此前没有自定义过个人规则」的显式判定：只看 `copyFromGlobal` 会覆盖的四项。
+ *
+ * 为什么不看 `updated_at`：保存一次设置（哪怕只改免打扰时段）都会刷新它，而这里要
+ * 回答的是「用户有没有自己的筛选口径」，不是「用户有没有保存过」。
+ * 单独导出是为了让这条判定可以被用例直接钉住，而不是藏在保存流程里。
+ */
+export function hasCustomPushRules(settings: PushSettings): boolean {
+  const d = DEFAULT_SETTINGS;
+  return (
+    !sameRuleSet(settings.kinds, d.kinds) ||
+    !sameRuleSet(settings.obtainModes, d.obtainModes) ||
+    !sameRuleSet(settings.categories, d.categories) ||
+    settings.instantScore !== d.instantScore ||
+    settings.batchScore !== d.batchScore
+  );
+}
+
+/**
+ * 全站规则的筛选口径（`copyFromGlobal` 的取值来源）。
+ * 个人设置里没有单一的 `minScore`：阈值就是 `instantScore` / `batchScore`，两项一起复制，
+ * 之后仍走既有的「batchScore 不得高于 instantScore」夹紧。
+ */
+function withGlobalRules(cur: PushSettings): PushSettings {
+  const global = getPushSettings();
+  return {
+    ...cur,
+    kinds: global.kinds,
+    obtainModes: global.obtainModes,
+    categories: global.categories,
+    instantScore: global.instantScore,
+    batchScore: global.batchScore,
+  };
+}
 
 export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPushConfig {
   const cur = getUserPushConfig(userId);
   const now = new Date().toISOString();
-  const nextSettings = normalizeSettings(patch, cur.settings);
+  // copyFromGlobal：只有「本次请求把通道切成 app」且「用户还没自定义过规则」时才生效。
+  // 已有自定义值整份不复制 —— 一个 minScore=80 的用户切 app 后仍是 80。
+  const adoptGlobal = patch.copyFromGlobal === true && patch.deliverVia === "app" && !hasCustomPushRules(cur.settings);
+  const nextSettings = normalizeSettings(patch, adoptGlobal ? withGlobalRules(cur.settings) : cur.settings);
   if (nextSettings.webhookUrl) validateWebhookUrl(nextSettings.webhookUrl);
   if (!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(nextSettings.quietHours) ||
       nextSettings.quietHours.split("-").some((part) => Number(part.slice(0, 2)) > 23 || Number(part.slice(3)) > 59)) {
@@ -163,7 +209,13 @@ export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPu
   const chatId = typeof patch.chatId === "string" ? patch.chatId.trim().slice(0, 64) : cur.chatId;
   const useGlobalBlocks = typeof patch.useGlobalBlocks === "boolean" ? patch.useGlobalBlocks : cur.useGlobalBlocks;
   const dailyEnabled = typeof patch.dailyEnabled === "boolean" ? patch.dailyEnabled : cur.dailyEnabled;
-  const ready = nextSettings.deliverVia === "webhook" ? Boolean(nextSettings.webhookUrl) : Boolean(enc) && Boolean(chatId);
+  // app 通道没有必填凭据：投递目标就是该用户的在线长连接
+  const ready = nextSettings.deliverVia === "app"
+    ? true
+    : nextSettings.deliverVia === "webhook"
+      ? Boolean(nextSettings.webhookUrl)
+      : Boolean(enc) && Boolean(chatId);
+  // ready 对 app 恒为 true，走到这里的只有 telegram / webhook 两种缺凭据的情况
   if (enabled && !ready) throw new Error(nextSettings.deliverVia === "webhook" ? "请先保存 Webhook 地址再开启推送" : "请先保存 Bot Token 与 Chat ID 再开启推送");
   nextSettings.enabled = enabled;
 
@@ -381,7 +433,7 @@ function recentUserSeeds(userId: number, includeQueued = true): DedupeEntry[] {
  * 启用中的用户
  * ------------------------------------------------------------------ */
 
-type ActiveUser = { userId: number; settings: PushSettings; chatId: string; token: string; useGlobalBlocks: boolean; via: "telegram" | "webhook" };
+type ActiveUser = { userId: number; settings: PushSettings; chatId: string; token: string; useGlobalBlocks: boolean; via: "telegram" | "webhook" | "app" };
 
 function activeUsers(userId?: number): ActiveUser[] {
   const rows = all<ConfigRow>(
@@ -391,7 +443,15 @@ function activeUsers(userId?: number): ActiveUser[] {
   const out: ActiveUser[] = [];
   for (const row of rows) {
     const settings = parseSettings(row.settings);
-    const via: "telegram" | "webhook" = settings.deliverVia === "webhook" ? "webhook" : "telegram";
+    const via: ActiveUser["via"] = settings.deliverVia === "webhook" ? "webhook" : settings.deliverVia === "app" ? "app" : "telegram";
+    if (via === "app") {
+      // 削峰：App 关着就没有连接，投递也无处可去。跳过既省掉整轮派发，
+      // 也避免 user_push_deliveries 里堆一批永远不会被读的 queued 行（还会挤占频控预算）。
+      // 代价是「离线不补发」，见 docs/push.md 与 App 设置页文案。
+      if (pushSocketConnectionCount(row.user_id) === 0) continue;
+      out.push({ userId: row.user_id, settings, chatId: "", token: "", useGlobalBlocks: row.use_global_blocks === 1, via });
+      continue;
+    }
     if (via === "webhook") {
       if (!settings.webhookUrl) continue;
       out.push({ userId: row.user_id, settings, chatId: "", token: "", useGlobalBlocks: row.use_global_blocks === 1, via });
@@ -446,6 +506,12 @@ async function postWebhook(settings: PushSettings, text: string): Promise<void> 
 }
 async function sendToUser(user: ActiveUser, text: string): Promise<void> {
   try {
+    if (user.via === "app") {
+      // app 通道不对外发：投递成功 = 该用户此刻在线，调用方 markSent 之后会统一
+      // broadcastPersonalPush。这里只清失败计数，不把「没有外发通道」当成发送失败。
+      run("UPDATE user_push_configs SET consecutive_fails = 0, last_error = NULL WHERE user_id = ?", user.userId);
+      return;
+    }
     if (user.via === "webhook") {
       await postWebhook(user.settings, text);
     } else {
@@ -1179,6 +1245,11 @@ export { detectTelegramChatIds };
 /** 给某个用户发一条任意文本（测试消息用），凭据缺失时抛错 */
 export async function sendTelegramToUser(userId: number, text: string): Promise<void> {
   const settings = getUserPushConfig(userId).settings;
+  if (settings.deliverVia === "app") {
+    // app 通道没有可外发的端点：没有连接就发不出去，有连接也该走投递后的广播，
+    // 所以这里直接给出准确提示，而不是误报「请先保存 Bot Token 与 Chat ID」。
+    throw new Error("App 通道由客户端长连接接收，无需发送测试消息");
+  }
   if (settings.deliverVia === "webhook") {
     if (!settings.webhookUrl) throw new Error("请先保存 webhook 地址");
     await postWebhook(settings, text);

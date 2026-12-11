@@ -76,8 +76,11 @@ export type PushSettings = {
   quietEnabled: boolean;
   /** 静默时段 "23:30-08:00" */
   quietHours: string;
-  /** 投递渠道：telegram 用个人 Bot，webhook 用自定义 HTTP 端点（QQ 桥 / Bark / 飞书 / Slack 都能接） */
-  deliverVia: "telegram" | "webhook";
+  /**
+   * 投递渠道：telegram 用个人 Bot，webhook 用自定义 HTTP 端点（QQ 桥 / Bark / 飞书 / Slack 都能接），
+   * app = 不外发，只走推送引擎（频控 / 去重 / 静默 / AI 判定），投递成功后广播给该用户的 App 长连接。
+   */
+  deliverVia: "telegram" | "webhook" | "app";
   /** webhook 地址，POST JSON；留空则不投递 */
   webhookUrl: string;
   /** 可选：随请求带 X-Radar-Secret 头，方便接收端校验来源 */
@@ -264,7 +267,7 @@ export function normalizeSettings(raw: Partial<PushSettings>, base: PushSettings
     maxPerBatch: numOr(raw.maxPerBatch, base.maxPerBatch, 1, 20),
     quietEnabled: typeof raw.quietEnabled === "boolean" ? raw.quietEnabled : base.quietEnabled,
   quietHours: typeof raw.quietHours === "string" ? raw.quietHours : base.quietHours,
-  deliverVia: raw.deliverVia === "webhook" || raw.deliverVia === "telegram" ? raw.deliverVia : base.deliverVia,
+  deliverVia: raw.deliverVia === "webhook" || raw.deliverVia === "telegram" || raw.deliverVia === "app" ? raw.deliverVia : base.deliverVia,
   webhookUrl: typeof raw.webhookUrl === "string" ? raw.webhookUrl.trim().slice(0, 500) : base.webhookUrl,
   webhookSecret: typeof raw.webhookSecret === "string" ? raw.webhookSecret.trim().slice(0, 200) : base.webhookSecret,
     quietAction: raw.quietAction === "drop" || raw.quietAction === "batch" ? raw.quietAction : base.quietAction,
