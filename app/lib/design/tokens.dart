@@ -32,6 +32,7 @@ class AppColors {
     required this.codeSoft,
     required this.alert,
     required this.alertSoft,
+    required this.thumb,
   });
 
   /// 页面底、事实卡底。
@@ -88,8 +89,13 @@ class AppColors {
   final Color codeSoft;
 
   /// 关闭 / 危险操作。
+  /// 关闭 / 危险操作。
   final Color alert;
   final Color alertSoft;
+
+  /// 列表缩略图槽的淡底（无图 / 加载失败时的类别符号底）。
+  /// 深色比 `surfaceSubtle` 再抬一档，否则和行底几乎同色。
+  final Color thumb;
 
   static const light = AppColors(
     canvas: Color(0xFFF6F7F9),
@@ -113,6 +119,7 @@ class AppColors {
     codeSoft: Color(0xFFFEF3C7),
     alert: Color(0xFFDC2626),
     alertSoft: Color(0xFFFEF2F2),
+    thumb: Color(0xFFF1F3F6),
   );
 
   /// 深色不是把浅色反过来：底色抬到 #0B0D12（不用纯黑），
@@ -139,6 +146,7 @@ class AppColors {
     codeSoft: Color(0x24F5C97B),
     alert: Color(0xFFF87171),
     alertSoft: Color(0x24F87171),
+    thumb: Color(0xFF1C2128),
   );
 
   static AppColors of(BuildContext context) =>

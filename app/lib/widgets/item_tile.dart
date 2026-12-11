@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../design/tokens.dart';
 import '../format.dart';
 import '../models.dart';
+import 'item_thumb.dart';
 
 /// 标题与元信息共用的左侧缩进槽：状态点 6 + 间距 8 = 14。
 ///
@@ -59,19 +60,14 @@ class ItemTile extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (item.imageUrl != null) ...[
-                  ClipRRect(
-                    borderRadius: AppRadius.mdAll,
-                    child: Image.network(
-                      item.imageUrl!,
-                      width: 56,
-                      height: 56,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => _placeholderThumb(colors),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpace.md),
-                ],
+                // 缩略图槽位恒定：有图 / 无图 / 加载失败都是 48×48 圆角 8，
+                // 行高和文字起始位置不随「这条有没有配图」变化。
+                ItemThumb(
+                  imageUrl: item.imageUrl,
+                  category: item.category,
+                  kind: item.kind,
+                ),
+                const SizedBox(width: AppSpace.md),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -255,20 +251,6 @@ class ItemTile extends StatelessWidget {
     );
   }
 
-  Widget _placeholderThumb(AppColors colors) {
-    // 深色下行底与 surfaceSubtle 几乎同色，只靠底色会留一个看不见的空洞：
-    // 补 1px 描边 + 提亮图标，浅色下也顺带更好认。
-    return Container(
-      width: 56,
-      height: 56,
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: AppRadius.mdAll,
-        border: Border.all(color: colors.line),
-      ),
-      child: Icon(Icons.image_not_supported_outlined, size: 20, color: colors.ink400),
-    );
-  }
 }
 
 class _BadgeSpec {
