@@ -64,7 +64,7 @@ import {
   useBootstrap,
   type GuestState,
 } from "./lib/session.ts";
-import { closedCount, guestIdsParam, guestVisibleTotal, unresolvedHiddenIds } from "./lib/guestFilter.ts";
+import { closedCount, guestIdsParam, guestVisibleTotal, staleHiddenIds } from "./lib/guestFilter.ts";
 import { AuthModal } from "./components/AuthModal.tsx";
 import { shouldShowLoginWall } from "./lib/loginWall.ts";
 import { WelcomeModal } from "./components/WelcomeModal.tsx";
@@ -1115,15 +1115,19 @@ export function App() {
     : items.data?.total ?? 0;
   /** 「清理失效记录」只清掉 guest.hidden 里服务端解析不出来的 id，收藏 / 已读一概不动。 */
   const pruneClosed = useCallback(() => {
-    if (!closedResolved) return;
-    const stale = unresolvedHiddenIds(guest.hidden, (closedResolved.items ?? []).map((item) => item.id));
+    // 只按「已关闭」列表那次请求判失效：它按 ?ids= 问了本地前 GUEST_IDS_MAX 条，
+    // 返回的 items 就是这批的解析结果。侧栏那个 limit=1 的探针只有 0–1 条，
+    // 拿它当解析结果会让没问过的记录全被判成失效 —— 直接不做。
+    if (preset !== "hidden" || !closedResolved) return;
+    // staleHiddenIds 内部先 slice(0, GUEST_IDS_MAX) 再判：第 101 条起没被问过，不能算失效。
+    const stale = staleHiddenIds({ local: guest.hidden, resolved: (closedResolved.items ?? []).map((item) => item.id) });
     if (!stale.length) return;
     const next = readGuest();
     next.hidden = next.hidden.filter((id) => !stale.includes(id));
     writeGuest(next);
     syncGuest();
     notify(t("已清理 {n} 条失效记录", { n: stale.length }));
-  }, [closedResolved, guest.hidden, notify, syncGuest]);
+  }, [closedResolved, guest.hidden, notify, preset, syncGuest]);
   const currentIndex = detail ? visible.findIndex((i) => i.id === detail.id) : -1;
 
   const enabledSources = (sources.data?.sources ?? []).filter((s) => s.enabled || showAllSources);

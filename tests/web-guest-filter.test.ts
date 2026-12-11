@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
+  GUEST_IDS_MAX,
   closedCount,
   filterLocalGuestState,
   guestBlocksText,
   guestIdsParam,
   guestVisibleTotal,
+  staleHiddenIds,
   unresolvedHiddenIds,
 } from "../src/web/src/lib/guestFilter.ts";
 
@@ -89,4 +93,52 @@ test("unresolvedHiddenIds：只返回解析不出来的 id（清理失效记录�
   assert.deepEqual(unresolvedHiddenIds([1, 2, 3], [1, 3]), [2]);
   assert.deepEqual(unresolvedHiddenIds([1, 2], []), [1, 2]);
   assert.deepEqual(unresolvedHiddenIds([1, 2], [1, 2]), []);
+});
+
+/* ------------------------------------------------------------------ *
+ * 「清理失效记录」的截断口径（PR #49 复验阻塞项）
+ *
+ * 服务端只认前 GUEST_IDS_MAX(=100) 个 id，`?ids=` 的第 101 条起根本没被问过。
+ * 把**全量**本地记录拿去判失效，会把没问过的有效记录判成「失效」并删掉：
+ * 本机 150 条全有效 → 只问 100 → 误判 50 条 → 点一次清理删 50 条有效记录。
+ * 下面三条钉住「只有被问过的那一段才允许判失效」。
+ * ------------------------------------------------------------------ */
+
+test("本机 150 条、问过的 100 条全部解析成功 → 一条都不许判失效", () => {
+  const local = Array.from({ length: 150 }, (_, index) => 1000 + index);
+  const asked = local.slice(0, GUEST_IDS_MAX);
+  assert.equal(asked.length, 100);
+  const resolved = [...asked];
+  assert.deepEqual(staleHiddenIds({ local, resolved }), [], "第 101 条起没被问过，不能当成失效");
+});
+
+test("真失效仍然能清：3 条本地、其中 1 条已下线 → 只返回那一条", () => {
+  const local = [11, 12, 13];
+  const resolved = [11, 13];
+  assert.deepEqual(staleHiddenIds({ local, resolved }), [12]);
+});
+
+test("边界：本地正好 100 条、全部解析成功 → 空数组", () => {
+  const local = Array.from({ length: GUEST_IDS_MAX }, (_, index) => 2000 + index);
+  assert.deepEqual(staleHiddenIds({ local, resolved: [...local] }), []);
+});
+
+test("超出上限的那一段永不判失效（即使它真的解析不出来）", () => {
+  const local = Array.from({ length: 150 }, (_, index) => 3000 + index);
+  // 只问过前 100 条，其中 3 条已下线；后 50 条没问过 —— 无论真假都不许出现在结果里
+  const resolved = local.slice(0, GUEST_IDS_MAX).filter((id) => id % 10 !== 0);
+  const stale = staleHiddenIds({ local, resolved });
+  assert.deepEqual(stale, local.slice(0, GUEST_IDS_MAX).filter((id) => id % 10 === 0));
+  for (const id of stale) assert.ok(id < local[GUEST_IDS_MAX]!, `第 101 条起不许判失效：${id}`);
+});
+
+test("App 的「清理失效记录」必须走切片后的判定，且只认「已关闭」列表那次请求", () => {
+  // 接线护栏：pruneClosed 若改回 `unresolvedHiddenIds(guest.hidden, …)`，这里会红。
+  const app = readFileSync(fileURLToPath(new URL("../src/web/src/App.tsx", import.meta.url)), "utf8");
+  const start = app.indexOf("const pruneClosed = useCallback(");
+  assert.ok(start > 0, "App.tsx 里找不到 pruneClosed —— 接线测试已失效，请同步更新本测试");
+  const body = app.slice(start, app.indexOf("\n  }, [", start));
+  assert.match(body, /staleHiddenIds\(\{/, "pruneClosed 必须用 staleHiddenIds（内部按 GUEST_IDS_MAX 切片），不能直接把全量 guest.hidden 拿去判失效");
+  assert.doesNotMatch(body, /unresolvedHiddenIds\(\s*guest\.hidden/, "pruneClosed 不能把全量 guest.hidden 传给 unresolvedHiddenIds（第 101 条起会误判）");
+  assert.match(body, /preset !== "hidden"/, "pruneClosed 必须以 preset === \"hidden\" 为门禁：探针请求只有 0–1 条，不能拿它判失效");
 });

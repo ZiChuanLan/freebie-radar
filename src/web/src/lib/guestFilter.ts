@@ -40,10 +40,16 @@ export function filterLocalGuestState<T extends GuestFilterable>(items: readonly
 }
 
 /**
- * `?ids=` 参数：服务端只取前 100 个（见 routes.ts 里 `?ids=` 分支的 `slice(0, 100)`），
- * 这里必须同口径，否则「计数」和「已关闭视图」用的不是同一批 id。
+ * `?ids=` 单次能带的 id 上限：与服务端 `routes.ts` 里 `?ids=` 分支的 `slice(0, 100)` 同口径。
+ * 超过这个数的本地记录**根本没被问过**，任何「解析不出来 ⇒ 失效」的判断都不许用在它们身上。
  */
-export function guestIdsParam(ids: readonly number[], max = 100): string {
+export const GUEST_IDS_MAX = 100;
+
+/**
+ * `?ids=` 参数：服务端只取前 GUEST_IDS_MAX(100) 个，这里必须同口径，
+ * 否则「计数」「已关闭视图」「清理失效记录」用的不是同一批 id。
+ */
+export function guestIdsParam(ids: readonly number[], max = GUEST_IDS_MAX): string {
   return ids.slice(0, max).join(",") || "0";
 }
 
@@ -76,8 +82,31 @@ export function closedCount({
   return Math.min(resolvable, localIds.length);
 }
 
-/** 本机记录里**解析不出来**的那些 id（清理失效记录只动它们，收藏/已读一概不碰）。 */
-export function unresolvedHiddenIds(localIds: readonly number[], resolvedIds: readonly number[]): number[] {
+/**
+ * 问过的那批 id 里**解析不出来**的那些（清理失效记录只动它们，收藏 / 已读一概不碰）。
+ *
+ * ⚠️ `askedIds` 必须是**真正发给服务端问过的**那批 id（`local.slice(0, GUEST_IDS_MAX)`），
+ * 不要传全量本地记录：服务端只认前 100 个，第 101 条起根本没被问过，
+ * 传全量会把它们全判成「失效」—— 本机 150 条全有效时，点一次清理会删掉 50 条有效记录。
+ * 常规调用请用 `staleHiddenIds({ local, resolved })`，切片已经封装在里面。
+ */
+export function unresolvedHiddenIds(askedIds: readonly number[], resolvedIds: readonly number[]): number[] {
   const resolved = new Set(resolvedIds);
-  return localIds.filter((id) => !resolved.has(id));
+  return askedIds.filter((id) => !resolved.has(id));
+}
+
+/**
+ * 清理失效记录用的失效 id：**先**把本地记录截到真正问过的那一段，**再**判失效。
+ *
+ * 切片与判定放一起，是为了让调用方不可能忘了截（PR #49 复验阻塞项：把全量记录传给
+ * unresolvedHiddenIds，第 101 条起被误判失效，点一次清理删掉有效记录）。
+ */
+export function staleHiddenIds({
+  local,
+  resolved,
+}: {
+  local: readonly number[];
+  resolved: readonly number[];
+}): number[] {
+  return unresolvedHiddenIds(local.slice(0, GUEST_IDS_MAX), resolved);
 }
