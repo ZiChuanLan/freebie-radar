@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">硬边几何 · 方向 1 · 浅底</title>
+  <!-- 概念：硬边 FR：F 与 R 全由轴对齐矩形拼成，R 的碗是一个 12×12 的方孔加一条 45° 直腿。 -->
+  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · F 竖干 x26–39、上横 x26–58 y32–45、中横 x26–52 y64–77（上格/下格各 19）· R 竖干 x62–75、上横 x62–100、右壁 x87–100 y32–70、碗底 x75–100 y57–70、镂空 x75–87 y45–57（12×12）· 腿 (75,70)(88,70)(100,96)(87,96) · F 右沿 58 与 R 左沿 62 的负缝 4 · 外接框 x26–100 y32–96 -->
+  <rect class="plate" x="0.75" y="0.75" width="126.5" height="126.5" rx="25.25" fill="#F6F7F9" stroke="#E6E8EC" stroke-width="1.5"/>
+  <g class="ink" fill="#312E81">
+    <rect x="26" y="32" width="13" height="64"/><rect x="26" y="32" width="32" height="13"/><rect x="26" y="64" width="26" height="13"/>
+    <rect x="62" y="32" width="13" height="64"/><rect x="62" y="32" width="38" height="13"/><rect x="87" y="32" width="13" height="38"/><rect x="75" y="57" width="25" height="13"/>
+    <path d="M 75 70 L 88 70 L 100 96 L 87 96 Z"/>
+  </g>
+</svg>
