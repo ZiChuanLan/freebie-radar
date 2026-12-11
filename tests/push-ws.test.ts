@@ -313,3 +313,26 @@ test("同一账号最多 8 条连接，第 9 条踢掉最旧的", async () => {
   for (const client of clients) client.ws.close();
   await waitUntil(() => pushWs.pushSocketConnectionCount() === 0, 3_000, "连接清理");
 });
+
+test("会话复核读库失败：心跳不抛、连接保留、下一拍照常复核", async () => {
+  pushWs.setPushWsTimings({ pingIntervalMs: 10, idleTimeoutMs: 5_000, sessionCheckPings: 1 });
+  const user = createUser();
+  const client = await connect(user.cookie);
+
+  let calls = 0;
+  pushWs.setPushWsSessionValidatorForTests(() => {
+    calls += 1;
+    // 真实场景：SQLITE_BUSY / 库损坏时 get() 直接抛
+    throw new Error("SQLITE_BUSY: database is locked");
+  });
+
+  // 读库抛错的那几拍不能让定时器回调把进程带走，也不能踢连接
+  await waitUntil(() => calls >= 3, 3_000, "复核继续触发");
+  assert.equal(pushWs.pushSocketConnectionCount(user.id), 1, "复核失败时连接必须保留");
+  // 心跳照常发：说明异常被吞在复核里，循环没有中断
+  await waitUntil(() => client.messages.filter((message) => message.type === "ping").length >= 3, 3_000, "心跳继续");
+
+  pushWs.setPushWsSessionValidatorForTests(null);
+  pushWs.resetPushWsForTests();
+  assert.equal(pushWs.pushSocketConnectionCount(), 0);
+});

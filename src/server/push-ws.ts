@@ -135,6 +135,14 @@ function sessionStillValid(sessionId: string, userId: number): boolean {
   return !(!access.loginEnabled && access.suspendUserSessionsOnClose);
 }
 
+/** 心跳里实际调用的复核函数；测试可替换它来模拟读库失败。 */
+let sessionValidator: (sessionId: string, userId: number) => boolean = sessionStillValid;
+
+/** 只给测试用：注入会话复核实现（null 恢复真实的读库实现）。 */
+export function setPushWsSessionValidatorForTests(fn: ((sessionId: string, userId: number) => boolean) | null): void {
+  sessionValidator = fn ?? sessionStillValid;
+}
+
 function heartbeatTick(now: number): void {
   for (const set of [...connections.values()]) {
     for (const connection of [...set]) {
@@ -145,9 +153,17 @@ function heartbeatTick(now: number): void {
       connection.pings += 1;
       // 会话可能在这个进程之外被销毁（退出登录 / 管理员停用 / 站点关闭登录）：
       // 每隔几拍复核一次，失效就主动断开，而不是等到客户端下次重连才 401。
-      if (sessionCheckPings > 0 && connection.pings % sessionCheckPings === 0 && !sessionStillValid(connection.sessionId, connection.userId)) {
-        detach(connection, true);
-        continue;
+      if (sessionCheckPings > 0 && connection.pings % sessionCheckPings === 0) {
+        try {
+          if (!sessionValidator(connection.sessionId, connection.userId)) {
+            detach(connection, true);
+            continue;
+          }
+        } catch (err) {
+          // 读库失败（SQLITE_BUSY / 库损坏）时跳过本轮复核、保留连接：
+          // 这里绝不能断开，否则一次读库抖动会让所有客户端同时重连，把故障放大。
+          console.warn("[push-ws] 会话复核失败，本轮跳过:", err instanceof Error ? err.message : err);
+        }
       }
       try {
         connection.socket.send(JSON.stringify({ type: "ping" } satisfies PushWsMessage));
@@ -440,6 +456,7 @@ export function resetPushWsForTests(): void {
   pingIntervalMs = 30_000;
   idleTimeoutMs = 90_000;
   sessionCheckPings = 10;
+  sessionValidator = sessionStillValid;
   if (heartbeat) {
     clearInterval(heartbeat);
     heartbeat = null;

@@ -298,13 +298,26 @@ class AppState extends ChangeNotifier {
       await _api.logout();
     } finally {
       // `HttpRadarApi.logout` 在 finally 里清掉本地 Cookie 后仍会把网络异常抛出来：
-      // 不管请求成没成，本地都已经是登出态，身份刷新与推送清理必须照做，
-      // 否则断网退出会把旧账号的前台服务与长连接留在后台。
-      await _loadBootstrap();
-      // 登出后如果站点有登录墙，词表就又变成「游客不该取」的状态
-      await _syncTaxonomy(force: false);
-      // 退出登录：长连接与常驻通知一起停（服务端会话已经销毁，继续连着只会 401 重试）
-      await _syncPushAlerts();
+      // 不管请求成没成，本地都已经是登出态，清理必须照做，否则断网退出会把
+      // 旧账号的前台服务与长连接留在后台。
+      //
+      // 第一句直接停推送，不用 `_syncPushAlerts()`：它按 `isLoggedIn` 判断，
+      // 而这里 `_bootstrap` 还留着旧用户，调用它等于什么都不做。
+      await _stopPushAlerts();
+      try {
+        await _loadBootstrap();
+      } catch (error) {
+        // `_json` 抛的是 HttpException / SocketException，`_loadBootstrap` 只接了
+        // ApiFailure；拉不到身份就按游客处理，不能让旧账号继续留在界面上。
+        _bootstrap = null;
+        _bootstrapError = error is ApiFailure ? error.message : '登出后刷新身份失败';
+      }
+      try {
+        // 登出后如果站点有登录墙，词表就又变成「游客不该取」的状态
+        await _syncTaxonomy(force: false);
+      } catch (_) {
+        _taxonomy = null;
+      }
       notifyListeners();
     }
   }

@@ -233,4 +233,50 @@ void main() {
     expect(sockets, isEmpty);
     expect(await state.prefs.readPushAlertsEnabled(), isFalse);
   });
+
+  test('登出后刷新身份抛非 ApiFailure：推送仍被停、状态仍刷新', () async {
+    final api = FakeRadarApi();
+    final host = NoopPushNotificationHost();
+    final sockets = <FakeSocket>[];
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+      pushSocketFactory: ({
+        required String baseUrl,
+        required SessionCookieStore session,
+        required void Function(PushItem item) onItem,
+      }) =>
+          PushSocketClient(
+        baseUrl: baseUrl,
+        session: session,
+        onItem: onItem,
+        opener: (uri, headers) async {
+          final socket = FakeSocket();
+          sockets.add(socket);
+          return socket;
+        },
+        backoff: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    await state.start();
+    await state.login('lan', 'secret');
+    await state.setPushAlertsEnabled(true);
+    await waitUntil(() => sockets.isNotEmpty && host.running);
+
+    // 模拟 `_json` 抛 HttpException / SocketException（不是 ApiFailure）：
+    // 旧实现在 finally 第一句 await _loadBootstrap() 就把后面的推送清理跳过了。
+    api.bootstrapThrow = Exception('SocketException: connection closed');
+    var notified = 0;
+    state.addListener(() => notified += 1);
+
+    await state.logout();
+
+    expect(host.running, isFalse, reason: '推送服务必须停掉');
+    await sockets.single.closed.timeout(const Duration(seconds: 2));
+    expect(state.isLoggedIn, isFalse, reason: '刷新失败也要按游客处理');
+    expect(notified, greaterThan(0), reason: '刷新失败也要通知界面');
+  });
 }
