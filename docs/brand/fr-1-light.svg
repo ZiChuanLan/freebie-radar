@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
   <title id="t">FR 字母标 · 方案 1 · 浅底</title>
   <!-- 概念：纯字形紧排：F 与 R 只隔 4 个单位，读成一个标记而不是两个字母。 -->
-  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · F 竖干 x26–39、上横 x26–58 y32–45、中横 x26–52 y70–83 · R 竖干 x62–75、碗外沿 x94 y32–64（碗带 10、镂空 12 高、镂空右沿 x84）、腿 (75,64)→(94,96) · F 右沿 58 与 R 左沿 62 间隙 4 -->
+  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · F 竖干 x26–39、上横 x26–58 y32–45、中横 x26–52 y64–77（上格/下格各 19）· R 竖干 x62–75、碗 x75–94 y32–64（右上/右下 r8 圆角、碗带 13、镂空为字干边上 r6 半圆即 12 高）· 腿 (75,64)→(94,96) 斜切端点 · F 右沿 58 与 R 左沿 62 间隙 4 · 渲染回测字形外接框 x26 y32 73.6×67.3 -->
   <rect class="plate" x="0.75" y="0.75" width="126.5" height="126.5" rx="25.25" fill="#F6F7F9" stroke="#E6E8EC" stroke-width="1.5"/>
   <g class="mark-fill" fill="#312E81">
-    <rect x="26" y="32" width="13" height="64"/><rect x="26" y="32" width="32" height="13"/><rect x="26" y="70" width="26" height="13"/><rect x="62" y="32" width="13" height="64"/>
-    <path fill-rule="evenodd" d="M 75 32 C 88 32 94 38 94 48 C 94 58 88 64 75 64 Z M 75 42 L 78 42 A 6 6 0 0 1 78 54 L 75 54 Z"/>
+    <rect x="26" y="32" width="13" height="64"/><rect x="26" y="32" width="32" height="13"/><rect x="26" y="64" width="26" height="13"/><rect x="62" y="32" width="13" height="64"/>
+    <path fill-rule="evenodd" d="M 75 32 H 86 A 8 8 0 0 1 94 40 V 56 A 8 8 0 0 1 86 64 H 75 Z M 75 42 A 6 6 0 0 1 75 54 Z"/>
   </g>
   <g class="mark-stroke" fill="none" stroke="#312E81" stroke-width="13" stroke-linecap="butt">
     <path d="M 75 64 L 94 96"/>
