@@ -29,7 +29,7 @@ import { TitleDeduper } from "./enrich/dedup.ts";
 import { aiEnabled, config, pushEnabled } from "./config.ts";
 import { getCookieSettings, toPublicCookieStatus, updateCookieSettings, type CookieSiteKey } from "./cookie-store.ts";
 import { identityOf, loadUserStates, registerAuthRoutes, resolveIdentity, userByRssToken } from "./auth.ts";
-import { PUSH_WS_PATH, registerPushWebSocket } from "./push-ws.ts";
+import { PUSH_WS_PATH, broadcastNoticeToUser, registerPushWebSocket } from "./push-ws.ts";
 import {
   createInviteCodes,
   deleteInviteCode,
@@ -3636,12 +3636,22 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     const limited = limitUserAction(c, userId, "test");
     if (limited) return limited;
     const cfg = getUserPushConfig(userId);
+    // app 通道没有可外发的端点：有在线连接就真投一帧 notice 证明链路通；
+    // 没连接必须回 ok:false —— 否则前端会谎报「测试成功」。
+    // 不用假 item 帧：用户点开会是坏链接。
+    if (cfg.settings.deliverVia === "app") {
+      const delivered = broadcastNoticeToUser(userId, "资源雷达测试消息");
+      if (!delivered) {
+        return c.json({ ok: false, channel: "app", error: "App 当前没有在线连接，请先打开 App" });
+      }
+      return c.json({ ok: true, channel: "app", delivered });
+    }
     const viaWebhook = cfg.settings.deliverVia === "webhook";
     if (viaWebhook ? !cfg.settings.webhookUrl : !cfg.hasToken || !cfg.chatId)
       return c.json({ error: viaWebhook ? "请先保存 webhook 地址" : "请先保存 Bot Token 与 Chat ID" }, 400);
     try {
       await sendTelegramToUser(userId, "🛰 资源雷达 · 个人推送测试消息\n" + new Date().toLocaleString("zh-CN"));
-      return c.json({ ok: true });
+      return c.json({ ok: true, channel: cfg.settings.deliverVia });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }

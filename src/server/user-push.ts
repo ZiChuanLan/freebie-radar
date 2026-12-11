@@ -16,6 +16,7 @@ import {
   planInstant,
   normalizeSettings,
   sourceLabel,
+  type ForcedSettingsKey,
   type PushRoute,
   type PushSettings,
 } from "./push.ts";
@@ -24,6 +25,7 @@ import { TitleDeduper, type DedupeEntry } from "./enrich/index.ts";
 import type { FreshItem } from "./collectors/index.ts";
 import { postWebhook as sendWebhook, validateWebhookUrl } from "./webhook.ts";
 import { buildCategoryMultipliers, reorderByPreference } from "./personalize.ts";
+import { getAiSettings } from "./enrich/ai-settings.ts";
 import { broadcastPersonalPush, invalidatePersonalPushUserCache, pushSocketConnectionCount, toPushItemPayload } from "./push-ws.ts";
 
 /* ------------------------------------------------------------------ *
@@ -158,6 +160,9 @@ export function hasCustomPushRules(settings: PushSettings): boolean {
  * 个人设置里没有单一的 `minScore`：阈值就是 `instantScore` / `batchScore`，两项一起复制，
  * 之后仍走既有的「batchScore 不得高于 instantScore」夹紧。
  */
+/** copyFromGlobal 整份采纳的五项口径：客户端提交同名值时也以全站为准。 */
+const FORCED_FROM_GLOBAL: ForcedSettingsKey[] = ["kinds", "obtainModes", "categories", "instantScore", "batchScore"];
+
 function withGlobalRules(cur: PushSettings): PushSettings {
   const global = getPushSettings();
   return {
@@ -176,7 +181,9 @@ export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPu
   // copyFromGlobal：只有「本次请求把通道切成 app」且「用户还没自定义过规则」时才生效。
   // 已有自定义值整份不复制 —— 一个 minScore=80 的用户切 app 后仍是 80。
   const adoptGlobal = patch.copyFromGlobal === true && patch.deliverVia === "app" && !hasCustomPushRules(cur.settings);
-  const nextSettings = normalizeSettings(patch, adoptGlobal ? withGlobalRules(cur.settings) : cur.settings);
+  // adoptGlobal 时这五项必须整份取自全站：客户端若同时提交了全量 settings，
+  // `"x" in raw` 的老规则会让 raw 全胜，把「采纳全站规则」悄悄覆盖掉。
+  const nextSettings = normalizeSettings(patch, adoptGlobal ? withGlobalRules(cur.settings) : cur.settings, adoptGlobal ? FORCED_FROM_GLOBAL : []);
   if (nextSettings.webhookUrl) validateWebhookUrl(nextSettings.webhookUrl);
   if (!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(nextSettings.quietHours) ||
       nextSettings.quietHours.split("-").some((part) => Number(part.slice(0, 2)) > 23 || Number(part.slice(3)) > 59)) {
@@ -206,6 +213,11 @@ export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPu
   }
 
   const enabled = typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled;
+  // app → 其他通道必须先关推送：否则「静默改写通道」会让这些用户既被全站广播排除、
+  // 又发不出 Telegram/Webhook（网页切换动作本身就带 enabled:false，所以正常操作不受影响）。
+  if (cur.settings.deliverVia === "app" && nextSettings.deliverVia !== "app" && enabled) {
+    throw new Error("切换通道请先关闭推送");
+  }
   const chatId = typeof patch.chatId === "string" ? patch.chatId.trim().slice(0, 64) : cur.chatId;
   const useGlobalBlocks = typeof patch.useGlobalBlocks === "boolean" ? patch.useGlobalBlocks : cur.useGlobalBlocks;
   const dailyEnabled = typeof patch.dailyEnabled === "boolean" ? patch.dailyEnabled : cur.dailyEnabled;
@@ -596,11 +608,13 @@ async function dispatchForUser(user: ActiveUser, sourceId: string, fresh: FreshI
   const subKeywords = loadUserSubscriptions(user.userId);
   const hasRoutes = s.routes?.some((r) => r.enabled);
   const hidden = new Set(all<{ item_id: number }>("SELECT item_id FROM user_item_states WHERE user_id = ? AND hidden = 1", user.userId).map((r) => r.item_id));
+  // 事件级快照：本事件里 N 条候选共用这一份 AI 设置，不再每条候选读一次库
+  const aiSettings = getAiSettings();
 
   const candidates = fresh
     .filter((it) => !hidden.has(it.id))
     .filter((it) => !isBlocked({ ...it, sourceId }, rules))
-    .filter((it) => passesPushFilters({ ...it, sourceId }, s));
+    .filter((it) => passesPushFilters({ ...it, sourceId }, s, aiSettings));
   if (!candidates.length) return 0;
 
   const deduper = s.dedupeByTitle ? new TitleDeduper(candidates, recentUserSeeds(user.userId, true)) : null;
@@ -614,14 +628,14 @@ async function dispatchForUser(user: ActiveUser, sourceId: string, fresh: FreshI
     const subHits = matchUserSubscriptions(it, subKeywords);
     const route = hasRoutes ? matchPushRoute(it, s.routes) : null;
     if (hasRoutes && !route) continue;
-    const d = decide(it, s, subHits, route);
+    const d = decide(it, s, subHits, route, aiSettings);
     if (d.push && !quiet) {
       instant.push({ it, reason: d.reason, subHits, route });
       deduper?.markSeen(it);
       continue;
     }
     if (quiet && s.quietAction === "drop") continue;
-    if (s.batchIntervalMin > 0 && canEnterBatch(it, s, d)) {
+    if (s.batchIntervalMin > 0 && canEnterBatch(it, s, d, aiSettings)) {
       batched.push({ it, reason: d.reason || (route ? `[${route.name}] ` : "") + "达到攒批高分", subHits, route });
       deduper?.markSeen(it);
     }
@@ -780,6 +794,8 @@ async function deliverClaimedUserBatch(
   ).map((r) => r.item_id));
 
   const rules = loadUserBlockRules(user.userId, user.useGlobalBlocks);
+  // 事件级快照：整批待发条目共用，避免每条各读一次 AI 设置
+  const aiSettings = getAiSettings();
   const subKeywords = loadUserSubscriptions(user.userId);
   const hasRoutes = s.routes?.some((r) => r.enabled);
 
@@ -815,7 +831,7 @@ async function deliverClaimedUserBatch(
       summary: r.summary,
       canonicalId: r.canonical_id,
     };
-    if (!passesPushFilters({ ...item, sourceId: r.source_id }, s)) continue;
+    if (!passesPushFilters({ ...item, sourceId: r.source_id }, s, aiSettings)) continue;
     const subHits = matchUserSubscriptions(item, subKeywords);
     const route = hasRoutes ? matchPushRoute(item, s.routes) : null;
     if (hasRoutes && !route) continue;
@@ -921,6 +937,8 @@ export function selectDailyDigestItems(
   const rules = loadUserBlockRules(user.userId, user.useGlobalBlocks);
   const subKeywords = loadUserSubscriptions(user.userId);
   const hidden = new Set(all<{ item_id: number }>("SELECT item_id FROM user_item_states WHERE user_id = ? AND hidden = 1", user.userId).map((r) => r.item_id));
+  // 事件级快照：一次日报选条目只读一次 AI 设置
+  const aiSettings = getAiSettings();
   const items: { row: DailyDigestRow; item: FreshItem; subHits: string[] }[] = [];
   for (const r of ordered) {
     if (hidden.has(r.id)) continue;
@@ -950,7 +968,7 @@ export function selectDailyDigestItems(
       summary: r.summary,
       canonicalId: r.canonical_id,
     };
-    if (!passesPushFilters({ ...item, sourceId: r.source_id }, s)) continue;
+    if (!passesPushFilters({ ...item, sourceId: r.source_id }, s, aiSettings)) continue;
     items.push({ row: r, item, subHits: matchUserSubscriptions(item, subKeywords) });
     if (items.length >= Math.min(12, budget)) break;
   }
@@ -1155,6 +1173,8 @@ export function previewUserPush(userId: number, limit = 6): {
   let matched = 0;
   const hasRoutes = s.routes?.some((r) => r.enabled);
   const hidden = new Set(all<{ item_id: number }>("SELECT item_id FROM user_item_states WHERE user_id = ? AND hidden = 1", userId).map((r) => r.item_id));
+  // 事件级快照：试算预览扫一整批条目，AI 设置只读一次
+  const aiSettings = getAiSettings();
   const deduper = s.dedupeByTitle
     ? new TitleDeduper(
         rows.map((r) => ({ title: r.title, canonicalId: r.canonical_id ?? null })),
@@ -1193,7 +1213,7 @@ export function previewUserPush(userId: number, limit = 6): {
       summary: r.summary,
       canonicalId: r.canonical_id,
     };
-    const reason = checkPushFilter({ ...item, sourceId: r.source_id }, s);
+    const reason = checkPushFilter({ ...item, sourceId: r.source_id }, s, aiSettings);
     if (reason) {
       rejectedBy[reason] = (rejectedBy[reason] ?? 0) + 1;
       continue;
@@ -1206,8 +1226,8 @@ export function previewUserPush(userId: number, limit = 6): {
     const subHits = matchUserSubscriptions(item, subKeywords);
     const route = hasRoutes ? matchPushRoute(item, s.routes) : null;
     if (hasRoutes && !route) { rejectedBy.route = (rejectedBy.route ?? 0) + 1; continue; }
-    const d = decide(item, s, subHits, route);
-    const batchable = s.batchIntervalMin > 0 && canEnterBatch(item, s, d);
+    const d = decide(item, s, subHits, route, aiSettings);
+    const batchable = s.batchIntervalMin > 0 && canEnterBatch(item, s, d, aiSettings);
     if (!d.push && !batchable) {
       rejectedBy.lowScore = (rejectedBy.lowScore ?? 0) + 1;
       continue;

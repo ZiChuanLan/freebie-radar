@@ -65,7 +65,9 @@
 - **没有必填凭据**：`enabled: true` 不再要求 Bot Token / Chat ID / Webhook 地址，`GET /api/me/push` 的 `ready` 对 app 恒为 `true`。
 - **离线不补发**：连接表只在本进程内存里，关着 App 期间产生并命中的条目**不会**在下次打开时补推。离线（0 条连接）的 app 用户在派发阶段就被跳过 —— 既没有可投递的目标，也能避免 `user_push_deliveries` 堆一批永远读不到的 `queued` 行、白占频控预算。
 - **不会重复**：`enabled = 1` 的用户本来就被全站广播（`broadcastGlobalPush`）排除，同一条只会从这条通道到达一次。
-- **`copyFromGlobal`**：`PATCH /api/me/push` 可带 `copyFromGlobal: true`（请求级开关，不落库）。仅在**同一次请求把 `deliverVia` 设为 `app`** 且该用户**此前没有自定义过筛选口径**时生效 —— 判定标准是 `kinds` / `obtainModes` / `categories` / `instantScore` / `batchScore` 与出厂默认逐项相等；生效时用全站规则覆盖这几项。已有自定义值一律不覆盖（例：`instantScore = 80` 的用户切到 app 后仍是 80）。
+- **消息类型**：除了 `hello` / `ping` / `item`，还有 `{ "type": "notice", "text": "...", "at": "..." }` —— 纯提示条，没有条目载荷，客户端点不开也不该进列表。目前只有「测试消息」用它：`POST /api/me/push/test` 在 app 通道下会给该用户的在线连接真投一帧 `notice`，并按送达的连接数回 `{ ok: true, channel: "app", delivered: N }`；**没有在线连接时回 `{ ok: false, channel: "app", error: "App 当前没有在线连接，请先打开 App" }`（HTTP 200）**，不会谎报成功。旧版本 App 的消息 `switch` 没有 `default` 分支，收到未知 `type` 会静默忽略，不会崩。
+- **`copyFromGlobal`**：`PATCH /api/me/push` 可带 `copyFromGlobal: true`（请求级开关，不落库）。仅在**同一次请求把 `deliverVia` 设为 `app`** 且该用户**此前没有自定义过筛选口径**时生效 —— 判定标准是 `kinds` / `obtainModes` / `categories` / `instantScore` / `batchScore` 与出厂默认逐项相等；生效时用全站规则覆盖这几项，**客户端同时提交了同名字段也以全站为准**。已有自定义值一律不覆盖（例：`instantScore = 80` 的用户切到 app 后仍是 80）。
+- **切通道先关推送**：把 `deliverVia` 从 `app` 改成 `telegram` / `webhook` 时，同一次请求必须带 `enabled: false`，否则 `PATCH /api/me/push` 回 400「切换通道请先关闭推送」。这条挡的是「某处静默把 app 改写掉」——那样用户既被全站广播排除、又发不出 Telegram。网页端的切换动作本来就带 `enabled: false`。
 
 > 个人日报（`daily_enabled`）目前仍只投递 Telegram / Webhook，app 通道的用户不会收到个人日报。
 
