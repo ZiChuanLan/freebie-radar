@@ -280,10 +280,13 @@ class _FeedPageState extends State<FeedPage> {
         (key: FixedView.hidden.key, label: FixedView.hidden.label),
       ],
     ];
-    // 整条频道区与药丸的高度都跟着系统字号走：写死 44/32 时 1.6× 起文字会被裁掉。
+    // 药丸视觉高度是 32×scale，上下各留 6 给热区；整条高度取 max(44, 药丸 + 12)，
+    // 1.0× 正好 44（视觉 32 / 触控 44），放大字号时整条跟着长高，不截断药丸。
     final scaler = MediaQuery.textScalerOf(context);
+    final pillHeight = scaler.scale(32);
+    final barHeight = pillHeight + 12 > 44 ? pillHeight + 12 : 44.0;
     return SizedBox(
-      height: scaler.scale(44),
+      height: barHeight,
       child: ListView.separated(
         controller: _channelScrollController,
         scrollDirection: Axis.horizontal,
@@ -312,6 +315,7 @@ class _FeedPageState extends State<FeedPage> {
     required VoidCallback onTap,
   }) {
     final scaler = MediaQuery.textScalerOf(context);
+    final pillHeight = scaler.scale(32);
     return Semantics(
       // TalkBack 要能念出「当前频道」：只给 InkWell 的话读屏只知道它可点。
       button: true,
@@ -321,30 +325,31 @@ class _FeedPageState extends State<FeedPage> {
       excludeSemantics: true,
       child: SizedBox(
         key: key,
-        height: scaler.scale(44),
+        // 外层是热区（≥44），药丸本体只有 32×scale，视觉不再被热区撑胖。
+        height: pillHeight + 12 > 44 ? pillHeight + 12 : 44,
         child: InkWell(
           onTap: onTap,
           borderRadius: AppRadius.mdAll,
           child: Center(
             child: Container(
-              // 下限而非写死高度：字号放大时药丸跟着长高，不再裁字。
-              constraints: BoxConstraints(minHeight: scaler.scale(32)),
-              padding: EdgeInsets.symmetric(
-                horizontal: AppSpace.md,
-                vertical: scaler.scale(5),
-              ),
-              alignment: Alignment.center,
+              // 写死高度（不再用 alignment）：alignment 会让容器撑满外层热区，
+              // 1.0× 时药丸就变成 44 高，设计稿的 32 丢掉。
+              key: const ValueKey('channel-pill'),
+              height: pillHeight,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
               decoration: BoxDecoration(
                 color: selected ? colors.accentSoft : Colors.transparent,
                 borderRadius: AppRadius.mdAll,
               ),
-              child: Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                style: AppType.body.copyWith(
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? colors.accent : colors.ink500,
+              child: Center(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: AppType.body.copyWith(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? colors.accent : colors.ink500,
+                  ),
                 ),
               ),
             ),

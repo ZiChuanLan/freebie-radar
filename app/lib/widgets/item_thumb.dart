@@ -92,6 +92,13 @@ const Map<String, IconData> categoryIcons = <String, IconData>{
   'stock': Icons.show_chart_outlined,
   'carpool': Icons.directions_car_outlined,
   'lottery': Icons.casino_outlined,
+  // 内容与学习这一组（pan / course / edu）各自要有专属符号，否则整组落到兜底撞车。
+  'offline': Icons.inventory_2_outlined,
+  'invite': Icons.confirmation_number_outlined,
+  'edu': Icons.school_outlined,
+  'pan': Icons.cloud_queue_outlined,
+  'course': Icons.menu_book_outlined,
+  'other': Icons.sell_outlined,
 };
 
 /// 兜底符号：`category` 为空或没收录时用它。

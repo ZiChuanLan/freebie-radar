@@ -102,8 +102,8 @@ void main() {
     }
 
     // 频道药丸写死 32 高时 1.6× 起裁字，这里按四档缩放各验一次不裁字、不断行。
-    for (final scale in const [1.3, 1.5, 2.0]) {
-      testWidgets('频道药丸在 $scale× 字号下不裁字、不断行', (tester) async {
+    for (final scale in const [1.0, 1.3, 1.5, 2.0]) {
+      testWidgets('频道药丸在 $scale× 字号下高度为 32×scale、不裁字、热区 ≥44', (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         await _pumpApp(tester, FakeRadarApi(items: [fakeItem()]));
@@ -119,6 +119,21 @@ void main() {
           tester.getSize(pill).height,
           lessThan(singleLine * 1.5),
           reason: '频道药丸裁字或断行了：高度 ${tester.getSize(pill).height}',
+        );
+
+        // 药丸视觉高度必须正好是 32×scale（写死 32 或让 alignment 撑满热区都不对）。
+        final pillBox = find.byKey(const ValueKey('channel-pill'));
+        expect(pillBox, findsWidgets);
+        expect(
+          tester.getSize(pillBox.first).height,
+          closeTo(32 * scale, 0.5),
+          reason: '药丸视觉高度应为 32×$scale',
+        );
+        // 外层热区（频道条）不能低于 44：药丸再小，手指也得点得着。
+        expect(
+          tester.getSize(find.byType(ListView).first).height,
+          greaterThanOrEqualTo(44),
+          reason: '频道条（热区）高度低于 44',
         );
       });
     }

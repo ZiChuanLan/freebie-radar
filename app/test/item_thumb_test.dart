@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:radar/design/tokens.dart';
@@ -137,7 +138,57 @@ void main() {
       expect(iconForCategory(category: 'not-a-real-category'), fallbackCategoryIcon);
       expect(iconForCategory(category: 'not-a-real-category', kind: 'news'), Icons.article_outlined);
     });
+
+    test('categoryIcons 覆盖 taxonomy.ts 的 CATEGORY_KEYS 全集（清单不手抄）', () {
+      final keys = _categoryKeysFromTaxonomy();
+      expect(keys, isNot(contains('')), reason: 'CATEGORY_KEYS 解析出了空串，解析失败');
+
+      final missing = keys.where((key) => !categoryIcons.containsKey(key)).toList();
+      expect(missing, isEmpty, reason: '这些 category 没有专属图标，会落到兜底：$missing');
+
+      // other 显式用兜底图标；其余任何一个和兜底撞都说明「有专属图标」是假的。
+      final fallbackCollisions = keys
+          .where((key) => key != 'other' && categoryIcons[key] == fallbackCategoryIcon)
+          .toList();
+      expect(fallbackCollisions, isEmpty, reason: '这些 category 的图标等于兜底 sell_outlined：$fallbackCollisions');
+      expect(categoryIcons['other'], fallbackCategoryIcon);
+    });
   });
+}
+
+/// 直接从仓库根的 `src/shared/taxonomy.ts` 读 `CATEGORY_KEYS`。
+///
+/// 故意不手抄清单：后端加分类而 Dart 端漏图标时，这里要红，而不是靠人眼看。
+/// `flutter test` 的 cwd 是 `app/`，仓库根在上一级；路径不对或解析出 0 条都直接 fail，
+/// 免得「文件没找到就静默通过」。
+List<String> _categoryKeysFromTaxonomy() {
+  const candidates = ['../src/shared/taxonomy.ts', '../../src/shared/taxonomy.ts'];
+  File? source;
+  for (final path in candidates) {
+    final file = File(path);
+    if (file.existsSync()) {
+      source = file;
+      break;
+    }
+  }
+  if (source == null) {
+    fail('读不到 src/shared/taxonomy.ts（试过 ${candidates.join('、')}，'
+        '当前目录 ${Directory.current.path}）；flutter test 要在 app/ 目录下跑');
+  }
+
+  final text = source.readAsStringSync();
+  const marker = 'export const CATEGORY_KEYS = [';
+  final start = text.indexOf(marker);
+  if (start < 0) fail('taxonomy.ts 里找不到 `$marker`，解析失败');
+  final end = text.indexOf(']', start);
+  if (end < 0) fail('CATEGORY_KEYS 数组没有闭合的 `]`，解析失败');
+
+  final keys = RegExp('"([^"]+)"')
+      .allMatches(text.substring(start + marker.length, end))
+      .map((match) => match.group(1)!)
+      .toList(growable: false);
+  if (keys.isEmpty) fail('CATEGORY_KEYS 解析出 0 条，解析失败');
+  return keys;
 }
 
 RadarItem _item({required int id, String? category = 'game', String? kind = 'freebie', String? imageUrl}) {
