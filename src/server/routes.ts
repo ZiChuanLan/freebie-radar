@@ -54,6 +54,8 @@ import {
   flushUserBatches,
   getUserPushConfig,
   previewUserPush,
+  CHANNEL_LOCKED_CODE,
+  ChannelLockedError,
   ruleSetOf,
   saveUserPushConfigWithReceipt,
   userPushLogs,
@@ -3618,6 +3620,10 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
         quiet: isQuietNow(cfg.settings),
       });
     } catch (err) {
+      // 通道被锁的拒绝带 code：App 靠它（而不是猜文案）决定是否替用户「关 → 切 → 再开」
+      if (err instanceof ChannelLockedError) {
+        return c.json({ error: err.message, code: CHANNEL_LOCKED_CODE }, 400);
+      }
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });

@@ -7,9 +7,8 @@ import { after, before, beforeEach, test } from "node:test";
  * 钉住四件事：
  *   1. 只配 app 的用户确实收到「按自己规则」筛出来的条目，且同一条不会被全站广播再推一遍；
  *   2. `enabled: true` 不再要求 Bot Token / Chat ID；
- *   3. `copyFromGlobal` 只要求「在 app 通道」（本次请求切到 app，或该用户本来就在 app）：
- *      显式请求即同意覆盖，老用户的自定义值也会被全站值替换；非 app 通道一律不复制，
- *      并如实回执 `adopted` / `rules`；
+ *   3. `copyFromGlobal` 与通道无关：显式请求即整份覆盖五项，**绝不改通道也不改开关**；
+ *      通道切换（任何方向）开着推送都算拒绝（`channel_locked`），且拒绝时零副作用；
  *   4. 离线（0 连接）的 app 用户在派发阶段就被跳过：不落 deliveries、不动 consecutive_fails。
  */
 
@@ -163,17 +162,24 @@ function itemMessages(connection: FakeConnection): Array<{ item: { id: number } 
 
 /** 只配 app 通道的通用设置：静默关掉、攒批关掉、AI 用规则兜底，保证派发结果只由用例决定。 */
 const APP_BASE = {
-  deliverVia: "app" as const,
-  enabled: true,
   quietEnabled: false,
   dedupeByTitle: false,
   batchIntervalMin: 0,
   aiFallbackMode: "ignore_ai" as const,
 };
 
+/**
+ * 把用户切到 app 通道并开启，**必须分两步**：服务端不允许在开启状态下换通道
+ * （会静默改掉投递去向）。第一步切通道且 enabled=false，第二步再开启。
+ */
+function enableApp(userId: number, extra: Record<string, unknown> = {}) {
+  saveUserPushConfig(userId, { deliverVia: "app", enabled: false });
+  return saveUserPushConfig(userId, { ...extra, enabled: true });
+}
+
 test("端到端：只配 app 的用户按自己规则收到命中项，同一批条目不会被全站广播再推一遍", async () => {
   const userId = seedUser();
-  saveUserPushConfig(userId, { ...APP_BASE, kinds: ["deal"], instantScore: 80, batchScore: 60 });
+  enableApp(userId, { ...APP_BASE, kinds: ["deal"], instantScore: 80, batchScore: 60 });
   const plainUser = seedUser(); // 没有任何个人配置的在线用户，用来证明全站广播这条路仍然通
 
   const first = connectApp(userId);
@@ -215,7 +221,7 @@ test("端到端：只配 app 的用户按自己规则收到命中项，同一批
 
 test("saveUserPushConfig：无 Bot Token / Chat ID 时 deliverVia=app 也能开启并落库 enabled=1", () => {
   const userId = seedUser();
-  const cfg = saveUserPushConfig(userId, { deliverVia: "app", enabled: true });
+  const cfg = enableApp(userId);
 
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.hasToken, false);
@@ -236,12 +242,14 @@ test("saveUserPushConfig：无 Bot Token / Chat ID 时 deliverVia=app 也能开�
   assert.doesNotThrow(() => saveUserPushConfig(userId, { enabled: true }));
 });
 
-test("copyFromGlobal：同一次请求切到 app 且此前没自定义过时，五项筛选口径取自全站规则", () => {
+test("copyFromGlobal：切到 app 的两步里，开启那一步能顺带复制全站规则", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo", "free"], categories: ["ai"], instantScore: 88, batchScore: 66 });
   const global = getPushSettings();
 
   const userId = seedUser();
-  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { deliverVia: "app", enabled: true, copyFromGlobal: true });
+  // 通道必须在关闭状态下切（服务端强护栏），所以「切通道」与「开启 + 复制」自然是两步
+  saveUserPushConfig(userId, { deliverVia: "app", enabled: false });
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { enabled: true, copyFromGlobal: true });
 
   assert.equal(adopted, true, "复制动作发生即 adopted=true（不看值有没有变）");
   assert.deepEqual(ruleSetOf(cfg.settings), ruleSetOf(global), "回执里的五项必须与全站一致");
@@ -263,11 +271,11 @@ test("copyFromGlobal：app 通道 + 已有自定义阈值的老用户显式复�
   const global = getPushSettings();
 
   const userId = seedUser();
-  saveUserPushConfig(userId, { ...APP_BASE, instantScore: 80, batchScore: 60 });
+  enableApp(userId, { ...APP_BASE, instantScore: 80, batchScore: 60 });
   assert.equal(getUserPushConfig(userId).settings.instantScore, 80, "先造一个「已自定义」的老用户");
 
   // 本次改动的新行为：显式请求即同意覆盖，不再被「此前自定义过」挡掉
-  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { deliverVia: "app", copyFromGlobal: true });
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { copyFromGlobal: true });
 
   assert.equal(adopted, true);
   assert.equal(cfg.settings.instantScore, global.instantScore, "老用户的 80 必须真的被全站值替换");
@@ -279,25 +287,26 @@ test("copyFromGlobal：app 通道 + 已有自定义阈值的老用户显式复�
   assert.equal(cfg.enabled, true, "复制不改开关状态");
 });
 
-test("copyFromGlobal：没有同时把通道切成 app 时不生效", () => {
+test("copyFromGlobal：webhook 通道的用户点复制 → 规则被覆盖，通道与开关原样", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo"], categories: ["ai"], instantScore: 88, batchScore: 66 });
+  const global = getPushSettings();
 
   const userId = seedUser();
-  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, {
-    deliverVia: "webhook",
-    webhookUrl: "https://example.com/hook",
-    enabled: true,
-    copyFromGlobal: true,
-  });
+  // webhook 同样必须先进关闭态再切通道
+  saveUserPushConfig(userId, { deliverVia: "webhook", webhookUrl: "https://example.com/hook", enabled: false });
+  saveUserPushConfig(userId, { enabled: true });
 
-  assert.equal(adopted, false, "非 app 通道不许报「已复制」");
-  assert.equal(cfg.settings.deliverVia, "webhook");
-  assert.deepEqual(cfg.settings.kinds, DEFAULT_SETTINGS.kinds, "不是切到 app 的请求，copyFromGlobal 应被忽略");
-  assert.equal(cfg.settings.instantScore, DEFAULT_SETTINGS.instantScore);
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { copyFromGlobal: true });
+
+  assert.equal(adopted, true, "复制与通道无关，非 app 也照样覆盖");
+  assert.equal(cfg.settings.deliverVia, "webhook", "复制不许顺手换通道");
+  assert.equal(cfg.enabled, true, "复制不许顺手关推送");
+  assert.deepEqual(ruleSetOf(cfg.settings), ruleSetOf(global));
 });
 
-test("copyFromGlobal：已经在 telegram 通道的老用户显式点复制 → 五项原样不动", () => {
+test("copyFromGlobal：telegram 开着推送的老用户点复制 → 规则被覆盖，通道仍是 telegram 且仍开着", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo"], categories: ["ai"], instantScore: 88, batchScore: 66 });
+  const global = getPushSettings();
 
   const userId = seedUser();
   saveUserPushConfig(userId, {
@@ -310,21 +319,53 @@ test("copyFromGlobal：已经在 telegram 通道的老用户显式点复制 → 
     batchScore: 45,
   });
 
-  // 本次请求没带 deliverVia，且当前通道也不是 app：前提「必须在 app 通道」仍然生效
+  // 复制只发 copyFromGlobal，不带 deliverVia —— 通道不该被这个动作碰到
   const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { copyFromGlobal: true });
 
-  assert.equal(adopted, false);
+  assert.equal(adopted, true);
+  assert.deepEqual(ruleSetOf(cfg.settings), ruleSetOf(global), "五项被全站覆盖");
   assert.equal(cfg.settings.deliverVia, "telegram", "复制全站规则不能顺手把通道换成 app");
-  assert.equal(cfg.settings.instantScore, 55, "telegram 老用户的阈值不能被全站值改掉");
-  assert.equal(cfg.settings.batchScore, 45);
-  assert.deepEqual(cfg.settings.kinds, ["freebie"]);
-  assert.deepEqual(cfg.settings.obtainModes, DEFAULT_SETTINGS.obtainModes);
-  assert.deepEqual(cfg.settings.categories, DEFAULT_SETTINGS.categories);
+  assert.equal(cfg.enabled, true, "复制不改开关状态");
+});
+
+test("通道护栏：开着推送时直接切通道 → 拒绝，且落库配置逐字段零变化", () => {
+  const userId = seedUser();
+  saveUserPushConfig(userId, {
+    deliverVia: "telegram",
+    botToken: "123456789:AAAAAAAAAAAAAAAAAAAAAAAA",
+    chatId: "chat-guard",
+    enabled: true,
+    kinds: ["freebie"],
+    instantScore: 55,
+  });
+
+  const snapshot = () =>
+    get<Record<string, unknown>>(
+      `SELECT enabled, bot_token_enc, bot_token_mask, chat_id, settings, use_global_blocks, daily_enabled, updated_at
+         FROM user_push_configs WHERE user_id = ?`,
+      userId,
+    );
+  const before = snapshot();
+
+  assert.throws(
+    () => saveUserPushConfig(userId, { deliverVia: "app", enabled: true }),
+    /请先关闭推送 → 切换通道 → 再开启推送/,
+    "开着推送直接换通道必须拒绝，并给出三步指令",
+  );
+  // 拒绝发生在写库之前：整行（含 updated_at）必须逐字段一致，不能「写了一半再抛」
+  assert.deepEqual(snapshot(), before, "被拒绝的请求不许留下任何副作用");
+
+  // 合法路径：先关 → 再切 → 再开
+  saveUserPushConfig(userId, { enabled: false });
+  saveUserPushConfig(userId, { deliverVia: "app" });
+  const cfg = saveUserPushConfig(userId, { enabled: true });
+  assert.equal(cfg.settings.deliverVia, "app");
+  assert.equal(cfg.enabled, true);
 });
 
 test("离线削峰：0 连接的 app 用户不产生 deliveries，也不动 consecutive_fails", async () => {
   const userId = seedUser();
-  saveUserPushConfig(userId, { ...APP_BASE, kinds: ["deal"], instantScore: 80 });
+  enableApp(userId, { ...APP_BASE, kinds: ["deal"], instantScore: 80 });
   run("UPDATE user_push_configs SET consecutive_fails = 2, last_error = '上次的错' WHERE user_id = ?", userId);
   assert.equal(pushSocketConnectionCount(userId), 0);
 
@@ -349,7 +390,7 @@ test("回归：deliverVia 非法值回落到 base（默认仍是 telegram）", (
   assert.equal(DEFAULT_SETTINGS.deliverVia, "telegram", "出厂默认不能被这次改动带偏");
 
   const userId = seedUser();
-  saveUserPushConfig(userId, { deliverVia: "app", enabled: true });
+  enableApp(userId);
   const cfg = saveUserPushConfig(userId, { deliverVia: "carrier-pigeon" as never });
   assert.equal(cfg.settings.deliverVia, "app", "非法值应回落到该用户当前值");
 });

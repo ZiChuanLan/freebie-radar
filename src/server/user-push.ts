@@ -127,9 +127,24 @@ export type UserPushPatch = Partial<PushSettings> & {
   chatId?: string;
   useGlobalBlocks?: boolean;
   dailyEnabled?: boolean;
-  /** 仅本次请求有效（不落库）：切到 app 通道时，用全站规则填未自定义的筛选口径 */
+  /** 仅本次请求有效（不落库）：用全站规则整份覆盖五项筛选口径；与通道无关，也不会改通道 */
   copyFromGlobal?: boolean;
 };
+
+/**
+ * 「通道在开启状态下被直接切换」的拒绝文案：写清可执行的三步，而不是含糊的「请先关闭推送」。
+ * App 侧遇到 `code: "channel_locked"` 时会替用户把前两步做掉（关 → 切 → 再开）。
+ */
+export const CHANNEL_LOCKED_MESSAGE = "请先关闭推送 → 切换通道 → 再开启推送（通道在开启状态下不能直接切换）";
+export const CHANNEL_LOCKED_CODE = "channel_locked";
+
+/** 单独一个类型，路由才能把它翻译成带 `code` 的 400，App 不用靠猜文案。 */
+export class ChannelLockedError extends Error {
+  constructor() {
+    super(CHANNEL_LOCKED_MESSAGE);
+    this.name = "ChannelLockedError";
+  }
+}
 
 /** 个人推送里「被全站规则整份覆盖」的五项筛选口径。 */
 export type PushRuleSet = Pick<PushSettings, "kinds" | "obtainModes" | "categories" | "instantScore" | "batchScore">;
@@ -184,12 +199,14 @@ export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPu
 export function saveUserPushConfigWithReceipt(userId: number, patch: UserPushPatch): SaveUserPushResult {
   const cur = getUserPushConfig(userId);
   const now = new Date().toISOString();
-  // copyFromGlobal：显式请求即「同意用全站覆盖我的设置」，只保留「必须在 app 通道」这个前提
-  // （本次请求切到 app，或该用户本来就是 app 通道）。
-  // 不再要求「此前没自定义过」：否则已有自定义规则的 app 用户点「复制全站规则」拿到的是假按钮。
-  // 自动路径不带这个 flag（全仓零调用点见 docs/push.md），所以不存在静默覆盖。
-  const adoptGlobal =
-    patch.copyFromGlobal === true && (patch.deliverVia === "app" || cur.settings.deliverVia === "app");
+  // copyFromGlobal：显式请求即「同意用全站覆盖我的设置」，**与通道无关**。
+  //
+  // - 复制只改五项筛选口径，绝不改通道：通道只由 `deliverVia` 字段决定，而「复制全站规则」
+  //   这个动作不带它（App 的按钮只发 `{copyFromGlobal:true}`）。
+  // - 通道切换必须走「先 enabled=false 再改通道」两步（见下面的通道护栏），复制不掺和这件事。
+  // - 不再要求「此前没自定义过」，否则老用户点复制拿到的是假按钮；安全性来自「没有任何
+  //   自动路径会带这个 flag」（全仓零调用点，见 docs/push.md）。
+  const adoptGlobal = patch.copyFromGlobal === true;
   // adoptGlobal 时这五项必须整份取自全站：客户端若同时提交了全量 settings，
   // `"x" in raw` 的老规则会让 raw 全胜，把「采纳全站规则」悄悄覆盖掉。
   const nextSettings = normalizeSettings(patch, adoptGlobal ? withGlobalRules(cur.settings) : cur.settings, adoptGlobal ? FORCED_FROM_GLOBAL : []);
@@ -201,7 +218,16 @@ export function saveUserPushConfigWithReceipt(userId: number, patch: UserPushPat
   try { new Intl.DateTimeFormat("en", { timeZone: nextSettings.timezone }); } catch { throw new Error("时区无效"); }
   // 阈值联动与上限夹紧，防止用户填出「攒批阈值 > 即时阈值」这种自相矛盾
   const instantScore = clampNum(nextSettings.instantScore, 0, 100, cur.settings.instantScore);
-  const batchScore = Math.min(clampNum(nextSettings.batchScore, 0, 100, cur.settings.batchScore), instantScore);
+  // 只提交即时门槛、没提交攒批门槛时（App 的滑块就是这种调用），按**出厂默认的比例**重算攒批门槛。
+  //
+  // 直接 `min(rawBatch, instantScore)` 会把攒批门槛永久夹低：默认 70/60 的配置拖到 50 变成 50/50，
+  // 再拖回 80 也还是 80/50 —— 用户只是调即时提醒，攒批门槛却被永久改掉了。
+  // 比例从 DEFAULT_SETTINGS 推导（60/70），默认值以后变了这里自动跟。
+  const keepsBatch = adoptGlobal || patch.instantScore === undefined || patch.batchScore !== undefined;
+  const rawBatchScore = keepsBatch
+    ? nextSettings.batchScore
+    : Math.round((instantScore * DEFAULT_SETTINGS.batchScore) / DEFAULT_SETTINGS.instantScore);
+  const batchScore = Math.min(clampNum(rawBatchScore, 0, 100, cur.settings.batchScore), instantScore);
   nextSettings.instantScore = instantScore;
   nextSettings.batchScore = batchScore;
   nextSettings.maxPerHour = clampNum(nextSettings.maxPerHour, 1, config.userPushMaxPerHour, cur.settings.maxPerHour);
@@ -222,10 +248,11 @@ export function saveUserPushConfigWithReceipt(userId: number, patch: UserPushPat
   }
 
   const enabled = typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled;
-  // app → 其他通道必须先关推送：否则「静默改写通道」会让这些用户既被全站广播排除、
-  // 又发不出 Telegram/Webhook（网页切换动作本身就带 enabled:false，所以正常操作不受影响）。
-  if (cur.settings.deliverVia === "app" && nextSettings.deliverVia !== "app" && enabled) {
-    throw new Error("切换通道请先关闭推送");
+  // 任何方向改通道都必须先关推送：开着推送静默换通道，会让用户「原来的通道突然不再投递」
+  // （app → 其他还额外掉出全站广播，双向失联；其他 → app 则让 Telegram 悄悄停推）。
+  // 复制全站规则不会走到这里 —— 复制请求不带 deliverVia，通道只由显式的通道切换改。
+  if (nextSettings.deliverVia !== cur.settings.deliverVia && enabled) {
+    throw new ChannelLockedError();
   }
   const chatId = typeof patch.chatId === "string" ? patch.chatId.trim().slice(0, 64) : cur.chatId;
   const useGlobalBlocks = typeof patch.useGlobalBlocks === "boolean" ? patch.useGlobalBlocks : cur.useGlobalBlocks;
