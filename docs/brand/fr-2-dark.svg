@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
   <title id="t">FR 字母标 · 方案 2 · 深底</title>
-  <!-- 概念：共享竖干：F 的两横和 R 的碗都长在同一根竖干上，连字（ligature）做法。 -->
-  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · 共享竖干 x38–51 · F 上横 x38–74 y32–45、中横 x38–66 y70–83 · R 碗 x51–86 y45–70（碗带 8、镂空 9 高、镂空右沿 x73.5）、腿 (51,70)→(86,96) -->
+  <!-- 概念：共享竖干：F 的两横和 R 的碗都长在同一根竖干上，连字（ligature）做法（48px 读不出 FR，保留作负面对照）。 -->
+  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · 共享竖干 x38–51 · F 上横 x38–74 y32–45、中横 x38–66 y70–83 · R 碗 x51–86 y45–70（碗带 8、镂空 9 高）、腿 (51,70)→(86,96) —— 负面对照：48px 读不出 FR -->
   <rect class="plate" x="0" y="0" width="128" height="128" rx="26" fill="#312E81"/>
   <g class="mark-fill" fill="#F6F7F9">
     <rect x="38" y="32" width="13" height="64"/><rect x="38" y="32" width="36" height="13"/><rect x="38" y="70" width="28" height="13"/>
