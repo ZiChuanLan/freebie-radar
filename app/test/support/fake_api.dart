@@ -159,6 +159,106 @@ class FakeRadarApi implements RadarApi {
     if (!loggedIn) throw const ApiFailure('需要登录', status: 401, needLogin: true);
     return ItemState(id: id, starred: starred ?? false, read: read ?? false, hidden: hidden ?? false);
   }
+
+  /* -------------------- 个人推送（App 通道） -------------------- */
+
+  /// 出厂默认的五项口径，与服务端 `DEFAULT_SETTINGS` 一致（GET 回包里的 `defaults`）。
+  MyPushSettings pushDefaults = const MyPushSettings(
+    kinds: ['freebie'],
+    obtainModes: ['free'],
+    categories: [],
+    instantScore: 70,
+    batchScore: 60,
+  );
+
+  MyPushSettings pushSettings = const MyPushSettings(
+    kinds: ['freebie'],
+    obtainModes: ['free'],
+    categories: [],
+    instantScore: 70,
+    batchScore: 60,
+    deliverVia: 'app',
+    enabled: false,
+  );
+
+  /// 「全站规则」：`copyFromGlobal` 与「复制全站规则」按钮的取值来源。
+  MyPushSettings globalPush = const MyPushSettings(
+    kinds: ['freebie', 'deal'],
+    obtainModes: ['free', 'conditional', 'lottery', 'trial', 'promo', 'paid'],
+    categories: ['game', 'software'],
+    instantScore: 88,
+    batchScore: 66,
+    deliverVia: 'app',
+    enabled: true,
+  );
+
+  /// 收到的 PATCH 体（按顺序），用来断言「提交了哪些键」。
+  final List<Map<String, dynamic>> pushPatches = [];
+  int pushGets = 0;
+  int previewCalls = 0;
+
+  /// 试算候选条目的分数：命中数 = 不低于 `instantScore` 的条数，改阈值时数字会变。
+  List<int> previewScores = const [95, 92, 88, 84, 80, 76, 72, 68, 64, 60];
+
+  void _requireLoginForPush() {
+    if (loggedIn) return;
+    throw const ApiFailure(
+      'HTTP 401 Unauthorized\nhttp://radar.test/api/me/push\n\n需要登录后才能配置个人推送',
+      status: 401,
+      needLogin: true,
+    );
+  }
+
+  List<String> _patchedList(Object? raw, List<String> fallback) =>
+      raw is List ? raw.whereType<String>().toList(growable: false) : fallback;
+
+  @override
+  Future<MyPushConfig> getMyPush() async {
+    pushGets += 1;
+    _requireLoginForPush();
+    return MyPushConfig(settings: pushSettings, defaults: pushDefaults);
+  }
+
+  @override
+  Future<MyPushConfig> patchMyPush(Map<String, dynamic> patch) async {
+    pushPatches.add(Map<String, dynamic>.from(patch));
+    _requireLoginForPush();
+    // 服务端语义：copyFromGlobal 只要求「在 app 通道」，满足就整份覆盖五项，
+    // 客户端同时提交的同名字段一律不生效。
+    final adopted = patch['copyFromGlobal'] == true &&
+        ((patch['deliverVia'] as String?) ?? pushSettings.deliverVia) == 'app';
+    final rules = adopted ? globalPush : pushSettings;
+    final instant =
+        adopted ? rules.instantScore : ((patch['instantScore'] as num?)?.toInt() ?? rules.instantScore);
+    var batch = adopted ? rules.batchScore : ((patch['batchScore'] as num?)?.toInt() ?? rules.batchScore);
+    if (batch > instant) batch = instant;
+
+    pushSettings = MyPushSettings(
+      kinds: adopted ? rules.kinds : _patchedList(patch['kinds'], rules.kinds),
+      obtainModes: adopted ? rules.obtainModes : _patchedList(patch['obtainModes'], rules.obtainModes),
+      categories: adopted ? rules.categories : _patchedList(patch['categories'], rules.categories),
+      instantScore: instant,
+      batchScore: batch,
+      deliverVia: (patch['deliverVia'] as String?) ?? rules.deliverVia,
+      enabled: (patch['enabled'] as bool?) ?? rules.enabled,
+    );
+    return MyPushConfig(settings: pushSettings, adopted: adopted, defaults: pushDefaults);
+  }
+
+  @override
+  Future<PushPreview> previewMyPush({int limit = 12}) async {
+    previewCalls += 1;
+    _requireLoginForPush();
+    // 与服务端语义一致：`matched` 是「通过规则筛选」的条数（不随最低分变），
+    // `instantTotal` 才是够格即时推送的条数（最低分一动它就变）。
+    final instant = previewScores.where((score) => score >= pushSettings.instantScore).length;
+    return PushPreview(
+      matched: previewScores.length,
+      scanned: previewScores.length,
+      instantTotal: instant,
+      batchTotal: 0,
+    );
+  }
 }
 
 /// 与 `/api/taxonomy` 真实回包同构的最小子集。
@@ -173,6 +273,11 @@ Taxonomy fakeTaxonomy() => Taxonomy.fromJson({
       ],
       'obtains': [
         {'key': 'free', 'label': '直接白嫖'},
+        {'key': 'conditional', 'label': '有条件'},
+        {'key': 'lottery', 'label': '抽奖'},
+        {'key': 'trial', 'label': '试用/限时'},
+        {'key': 'promo', 'label': '推广/广告'},
+        {'key': 'paid', 'label': '需付费'},
       ],
       'channels': [
         {

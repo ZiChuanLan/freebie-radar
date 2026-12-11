@@ -77,7 +77,20 @@ abstract class RadarApi {
 
   /// 写个人状态：收藏 / 已读 / 关闭（hidden）。
   Future<ItemState> patchState(int id, {bool? starred, bool? read, bool? hidden});
+
+  /// 个人推送配置（App 通道）。未登录时服务端回 401（`needLogin`）。
+  Future<MyPushConfig> getMyPush();
+
+  /// 改个人推送配置。
+  ///
+  /// 回包里的 `settings` 是**服务端落库后的实际值**（阈值夹紧、五项覆盖都以它为准），
+  /// `adopted` 表示这次请求是否真的从全站复制了规则 —— 界面要按回包回填，别信自己提交的草稿。
+  Future<MyPushConfig> patchMyPush(Map<String, dynamic> patch);
+
+  /// 按当前设置试算命中条数；[limit] 由服务端夹紧到 1..12。
+  Future<PushPreview> previewMyPush({int limit = 12});
 }
+
 
 /// 真的走 HTTP 的实现。
 ///
@@ -188,6 +201,24 @@ class HttpRadarApi implements RadarApi {
     return ItemState.fromJson(decoded);
   }
 
+
+  @override
+  Future<MyPushConfig> getMyPush() async {
+    return MyPushConfig.fromJson(await _json('GET', '/api/me/push'));
+  }
+
+  @override
+  Future<MyPushConfig> patchMyPush(Map<String, dynamic> patch) async {
+    if (patch.isEmpty) throw const ApiFailure('没有要写的推送设置');
+    return MyPushConfig.fromJson(await _json('PATCH', '/api/me/push', body: patch));
+  }
+
+  @override
+  Future<PushPreview> previewMyPush({int limit = 12}) async {
+    return PushPreview.fromJson(
+      await _json('GET', '/api/me/push/preview', query: {'limit': '$limit'}),
+    );
+  }
   Uri? _lastUri;
 
   Future<Map<String, dynamic>> _json(

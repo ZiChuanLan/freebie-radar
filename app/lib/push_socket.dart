@@ -140,6 +140,7 @@ class PushSocketClient {
     required this.baseUrl,
     required this.session,
     required this.onItem,
+    this.onNotice,
     this.onStateChanged,
     PushSocketOpener? opener,
     PushBackoff? backoff,
@@ -152,6 +153,12 @@ class PushSocketClient {
   final String baseUrl;
   final SessionCookieStore session;
   final void Function(PushItem item) onItem;
+
+  /// 服务端的纯提示帧（`{"type":"notice","text":"…","at":"…"}`）：只该弹一条提示。
+  ///
+  /// 它**不是条目**、没有 id，绝不能走 [onItem]，更不能跳详情。可后置赋值：`AppState`
+  /// 用可注入的工厂建连接，建好之后再把回调挂上来（测试注入的工厂也不用跟着改签名）。
+  void Function(String text)? onNotice;
 
   /// 连接状态变化（true=收到服务端 hello）。UI 只用它显示提示，不参与重连决策。
   final void Function(bool connected)? onStateChanged;
@@ -252,6 +259,10 @@ class PushSocketClient {
       case 'ping':
         _socket?.send(jsonEncode({'type': 'pong'}));
       case 'item':
+      case 'notice':
+        // 纯提示帧：交给界面弹一句，不产生条目、不触发跳转
+        final text = (decoded['text'] as String?)?.trim();
+        if (text != null && text.isNotEmpty) onNotice?.call(text);
         final raw = decoded['item'];
         if (raw is Map<String, dynamic>) {
           final item = PushItem.fromJson(raw);
