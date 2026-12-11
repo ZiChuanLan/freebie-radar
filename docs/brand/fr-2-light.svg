@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">FR 字母标 · 方案 2 · 浅底</title>
+  <!-- 概念：共享竖干：F 的两横和 R 的碗都长在同一根竖干上，连字（ligature）做法。 -->
+  <!-- 128 网格 · 大写高 y32–96 · 笔画 13 · 共享竖干 x38–51 · F 上横 x38–74 y32–45、中横 x38–66 y70–83 · R 碗 x51–86 y45–70（碗带 8、镂空 9 高、镂空右沿 x73.5）、腿 (51,70)→(86,96) -->
+  <rect class="plate" x="0.75" y="0.75" width="126.5" height="126.5" rx="25.25" fill="#F6F7F9" stroke="#E6E8EC" stroke-width="1.5"/>
+  <g class="mark-fill" fill="#312E81">
+    <rect x="38" y="32" width="13" height="64"/><rect x="38" y="32" width="36" height="13"/><rect x="38" y="70" width="28" height="13"/>
+    <path fill-rule="evenodd" d="M 51 45 C 70 45 86 49.5 86 57.5 C 86 65.5 70 70 51 70 Z M 51 53 L 69 53 A 4.5 4.5 0 0 1 69 62 L 51 62 Z"/>
+  </g>
+  <g class="mark-stroke" fill="none" stroke="#312E81" stroke-width="13" stroke-linecap="butt">
+    <path d="M 51 70 L 86 96"/>
+  </g>
+</svg>
