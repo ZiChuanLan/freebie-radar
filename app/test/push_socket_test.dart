@@ -161,17 +161,36 @@ void main() {
     await harness.client.stop();
   });
 
-  test('reconnectNow 跳过退避立即重连', () async {
+  test('reconnectNow 在已连接时不拆健康连接', () async {
+    final harness = Harness();
+    await harness.client.start();
+    await waitUntil(() => harness.sockets.length == 1);
+    final connected = harness.sockets.single;
+    expect(harness.client.isConnected, isTrue);
+
+    await harness.client.reconnectNow();
+
+    expect(harness.sockets, hasLength(1), reason: '已连接时不应新建连接');
+    expect(identical(harness.sockets.single, connected), isTrue, reason: 'socket 实例应保持不变');
+    expect(harness.client.isConnected, isTrue);
+
+    await harness.client.stop();
+  });
+
+  test('reconnectNow 跳过退避立即重连（只有断开态才重连）', () async {
     final harness = Harness(backoff: (_) => const Duration(seconds: 30));
     await harness.client.start();
     await waitUntil(() => harness.sockets.length == 1);
 
+    final first = harness.sockets.single;
     await harness.sockets.single.drop();
     await waitUntil(() => harness.client.retryAttempt == 1);
     expect(harness.sockets, hasLength(1), reason: '30 秒退避期间不应重连');
+    expect(harness.client.isConnected, isFalse);
 
     await harness.client.reconnectNow();
     await waitUntil(() => harness.sockets.length == 2);
+    expect(identical(harness.sockets[1], first), isFalse, reason: '断线后重连必须是新连接');
 
     await harness.client.stop();
   });

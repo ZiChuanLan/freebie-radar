@@ -167,6 +167,8 @@ class AndroidPushNotificationHost implements PushNotificationHost {
 class NoopPushNotificationHost implements PushNotificationHost {
   bool running = false;
   final List<PushNotification> notifications = [];
+  /// 冷启动通知点击队列（按点击顺序）；测试用，`pendingItemId` 是旧的单值入口。
+  final List<int> pendingItemIds = [];
   int? pendingItemId;
   bool disabledByUser = false;
   /// 模拟通知权限被拒 / 服务起不来。
@@ -189,6 +191,7 @@ class NoopPushNotificationHost implements PushNotificationHost {
 
   @override
   Future<int?> takePendingItemId() async {
+    if (pendingItemIds.isNotEmpty) return pendingItemIds.removeAt(0);
     final id = pendingItemId;
     pendingItemId = null;
     return id;

@@ -187,13 +187,18 @@ class PushSocketClient {
     await _detachSocket(notify: false);
   }
 
+  /// 是否已经有一条握好手的连接（不含正在重连的窗口）。
+  bool get isConnected => _started && _socket != null;
+
   /// 前台恢复 / 网络切换时立即重连：跳过退避，失败后再回到退避节奏。
+  ///
+  /// 已经连着就直接返回：服务端没有离线队列，拆掉健康连接重建的那段空窗
+  /// 会把广播丢掉。只有断线 / 异常态才需要重连。
   Future<void> reconnectNow() async {
-    if (!_started) return;
+    if (!_started || isConnected) return;
     _retry?.cancel();
     _retry = null;
     _attempt = 0;
-    await _detachSocket(notify: false);
     await _connect();
   }
 

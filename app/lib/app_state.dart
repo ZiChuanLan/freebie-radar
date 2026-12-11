@@ -194,8 +194,13 @@ class AppState extends ChangeNotifier {
     _lastSeenPushItemId = await prefs.readLastSeenPushItemId();
     _pushHost.setOnOpenItem(_openPushItem);
     _pushHost.setOnDisabledByUser(() => unawaited(setPushAlertsEnabled(false)));
-    final pending = await _pushHost.takePendingItemId();
-    if (pending != null) _openPushItem(pending);
+    // 冷启动前可能连着点了好几条通知：原生侧是队列，这里按顺序取空，
+    // 只取一个会让先点的那条永远打不开。
+    while (true) {
+      final pending = await _pushHost.takePendingItemId();
+      if (pending == null) break;
+      _openPushItem(pending);
+    }
     if (await _pushHost.takeDisabledByUser()) {
       _pushAlertsEnabled = false;
       await prefs.writePushAlertsEnabled(false);

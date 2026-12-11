@@ -279,4 +279,23 @@ void main() {
     expect(state.isLoggedIn, isFalse, reason: '刷新失败也要按游客处理');
     expect(notified, greaterThan(0), reason: '刷新失败也要通知界面');
   });
+
+  test('冷启动前连点两条通知：启动后按顺序都打开，第二条不丢', () async {
+    final host = NoopPushNotificationHost()..pendingItemIds.addAll([11, 12]);
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => FakeRadarApi(),
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+    );
+    final opened = <int>[];
+    state.pushOpenItems.listen(opened.add);
+
+    await state.start();
+
+    await waitUntil(() => opened.length == 2);
+    expect(opened, [11, 12], reason: '按点击顺序逐个打开');
+    expect(await host.takePendingItemId(), isNull, reason: '队列取空后保持返回 null');
+  });
 }

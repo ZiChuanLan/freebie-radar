@@ -22,7 +22,7 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
-    private var pendingItemId: Int? = null
+    private val pendingItems = PendingItemQueue()
     private var pushChannel: MethodChannel? = null
     // 等 POST_NOTIFICATIONS 结果的那次 start 调用：结果回来之前不能提前回 true
     private var pendingStartResult: MethodChannel.Result? = null
@@ -87,12 +87,8 @@ class MainActivity : FlutterActivity() {
                     if (id > 0) PushService.postItemNotification(this, id, title, body)
                     result.success(null)
                 }
-                // 冷启动时通知点击发生在 Flutter 建好之前：先存着，Dart 启动时取一次
-                "takePendingItemId" -> {
-                    val id = pendingItemId
-                    pendingItemId = null
-                    result.success(id)
-                }
+                // 冷启动时通知点击发生在 Flutter 建好之前：按点击顺序排队，Dart 启动后循环取空
+                "takePendingItemId" -> result.success(pendingItems.take())
                 // 常驻通知上点过「关闭提醒」：App 不在前台时收不到回调，这里兜底
                 "takeDisabledByUser" -> {
                     val disabled = PushService.disabledByUser
@@ -128,7 +124,7 @@ class MainActivity : FlutterActivity() {
         if (channel != null) {
             channel.invokeMethod("openItem", id)
         } else {
-            pendingItemId = id
+            pendingItems.add(id)
         }
     }
     private fun notificationPermissionGranted(): Boolean =
