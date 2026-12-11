@@ -472,7 +472,13 @@ class MyPushSettings {
 
 /// `/api/me/push`（GET 与 PATCH 同一个回包形状的公共部分）。
 class MyPushConfig {
-  const MyPushConfig({required this.settings, this.adopted = false, this.defaults});
+  const MyPushConfig({
+    required this.settings,
+    this.adopted = false,
+    this.defaults,
+    this.channel,
+    this.enabled = false,
+  });
 
   final MyPushSettings settings;
 
@@ -483,15 +489,27 @@ class MyPushConfig {
   /// GET 回包里的出厂默认值；用它判断「用户还没自定义过」。
   final MyPushSettings? defaults;
 
+  /// 服务端的真实投递通道（GET 回包的 `channel`）。PATCH 回包没有这个字段时退回
+  /// [MyPushSettings.deliverVia] —— 服务端里两者就是同一个值。
+  final String? channel;
+
+  /// 服务端配置行上的 `enabled`：**不要**用 [MyPushSettings.enabled] 判断，
+  /// 出厂默认里那一位是 `true`，而「有没有一份开着的配置」只能看 `config.enabled`。
+  final bool enabled;
+
   factory MyPushConfig.fromJson(Map<String, dynamic> json) {
     final rawSettings = json['settings'];
     final rawDefaults = json['defaults'];
+    final rawConfig = json['config'];
+    final settings = rawSettings is Map<String, dynamic> ? MyPushSettings.fromJson(rawSettings) : const MyPushSettings();
+    final rawChannel = (json['channel'] as String?)?.trim();
+    final configEnabled = rawConfig is Map<String, dynamic> ? rawConfig['enabled'] : null;
     return MyPushConfig(
-      settings: rawSettings is Map<String, dynamic>
-          ? MyPushSettings.fromJson(rawSettings)
-          : const MyPushSettings(),
+      settings: settings,
       adopted: json['adopted'] == true,
       defaults: rawDefaults is Map<String, dynamic> ? MyPushSettings.fromJson(rawDefaults) : null,
+      channel: rawChannel == null || rawChannel.isEmpty ? settings.deliverVia : rawChannel,
+      enabled: configEnabled is bool ? configEnabled : settings.enabled,
     );
   }
 }
@@ -506,19 +524,34 @@ class PushPreview {
     this.scanned = 0,
     this.instantTotal = 0,
     this.batchTotal = 0,
+    this.batchIntervalMin,
   });
 
-  /// 通过规则命中的条数（`previewUserPush` 的 `matched`）。
+  /// 通过规则筛选的条数（`previewUserPush` 的 `matched`）：**不随最低分变**，
+  /// 因为服务端的 `decide` 是在它之后才跑的。
   final int matched;
   final int scanned;
+
+  /// 够格即时推送的条数：最低分一动它就变。
   final int instantTotal;
+
+  /// 进入攒批的条数（有 `batchIntervalMin` 延迟，不是马上收到）。
   final int batchTotal;
 
-  factory PushPreview.fromJson(Map<String, dynamic> json) => PushPreview(
-        matched: (json['matched'] as num?)?.toInt() ?? 0,
-        scanned: (json['scanned'] as num?)?.toInt() ?? 0,
-        instantTotal: (json['instantTotal'] as num?)?.toInt() ?? 0,
-        batchTotal: (json['batchTotal'] as num?)?.toInt() ?? 0,
-      );
+  /// `caps.batchIntervalMin`：0 = 攒批功能关着（不是「这批没命中」）。
+  /// 缺失时为 null，界面上按「有攒批」处理，不误报「攒批已关闭」。
+  final int? batchIntervalMin;
+
+  factory PushPreview.fromJson(Map<String, dynamic> json) {
+    final caps = json['caps'];
+    final rawInterval = caps is Map<String, dynamic> ? caps['batchIntervalMin'] : null;
+    return PushPreview(
+      matched: (json['matched'] as num?)?.toInt() ?? 0,
+      scanned: (json['scanned'] as num?)?.toInt() ?? 0,
+      instantTotal: (json['instantTotal'] as num?)?.toInt() ?? 0,
+      batchTotal: (json['batchTotal'] as num?)?.toInt() ?? 0,
+      batchIntervalMin: (rawInterval as num?)?.toInt(),
+    );
+  }
 }
 

@@ -52,11 +52,23 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
   bool _busy = false;
   int _patchSeq = 0;
 
+  /// 服务端当前的投递通道（GET 回包的 `channel`，PATCH 回包退回 `settings.deliverVia`）。
+  String _channel = 'telegram';
+
+  /// 服务端配置行上的开关键（`config.enabled`）。别拿 `settings.enabled`：出厂默认是 true。
+  bool _serverEnabled = false;
+
+  /// 最近一次 PATCH 的失败：需要按 `code`（如 `channel_locked`）自救的流程用它。
+  ApiFailure? _lastFailure;
+
   PushPreview? _preview;
   String? _previewError;
 
   StreamSubscription<String>? _notices;
   bool _started = false;
+
+  /// 服务端「开着推送换通道」被拒时的错误码（`{error, code}`），用来触发「关 → 切 → 开」自救。
+  static const _channelLockedCode = 'channel_locked';
 
   /// 控件只有在「已登录 + 已经拿到服务端设置」时才可操作：
   /// 拿一份假数据让用户改，改完再 PATCH 回去，比禁用更糟。
@@ -114,13 +126,18 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
     _obtainModes = cfg.settings.obtainModes.toSet();
     _categories = cfg.settings.categories.toSet();
     _instantScore = cfg.settings.instantScore;
+    _channel = cfg.channel ?? cfg.settings.deliverVia;
+    _serverEnabled = cfg.enabled;
   }
 
   /// PATCH 之后一律按回包回填：服务端会夹紧阈值、也会整份覆盖复制的五项。
-  Future<MyPushConfig?> _patch(Map<String, dynamic> patch) async {
+  ///
+  /// [report] 为 false 时不弹错误 —— 需要按错误码（如 `channel_locked`）自己处理的流程用。
+  Future<MyPushConfig?> _patch(Map<String, dynamic> patch, {bool report = true}) async {
     if (!mounted) return null;
     final api = AppScope.read(context).api;
     final seq = ++_patchSeq;
+    _lastFailure = null;
     setState(() => _busy = true);
     try {
       final cfg = await api.patchMyPush(patch);
@@ -131,7 +148,8 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
       if (_preview != null) await _refreshPreview();
       return cfg;
     } on ApiFailure catch (error) {
-      if (mounted) showMessage(context, error.message);
+      _lastFailure = error;
+      if (report && mounted) showMessage(context, error.message);
       return null;
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -143,25 +161,104 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
       showMessage(context, '先登录再配置推送');
       return;
     }
-    final state = AppScope.read(context);
-    if (!value) {
-      // 先把本机停掉（常驻通知与长连接立刻消失），再尽力把服务端开关也关掉
-      await state.setPushAlertsEnabled(false);
-      await _patch({'enabled': false});
-      return;
+    if (value) {
+      await _enableAlerts();
+    } else {
+      await _disableAlerts();
     }
+  }
+
+  /// 开启提醒。
+  ///
+  /// 服务端的通道护栏是「开着推送不许换通道」（任何方向），所以换通道必须拆成两步：
+  /// **先关 → 再切 → 再开**，每一步都给可见反馈。页面把这三步替用户串起来。
+  Future<void> _enableAlerts() async {
     // 首次开启：用户还没动过筛选口径（与服务端 `defaults` 逐项相等）时顺手复制全站规则。
     // 出厂默认只有「直接白嫖」一种形态，不复制的话一开开关反而比网页少收。
     // 已经调过阈值的人不替他覆盖 —— 那是他自己的规则，要覆盖有「复制全站规则」按钮。
     final defaults = _defaults;
     final firstTime = defaults == null || (_settings?.sameRulesAs(defaults) ?? true);
-    final cfg = await _patch({
-      'deliverVia': 'app',
-      'enabled': true,
-      if (firstTime) 'copyFromGlobal': true,
-    });
-    if (cfg == null || !mounted) return;
-    await state.setPushAlertsEnabled(true);
+
+    if (_channel != 'app') {
+      // 原通道正在推的时候切走会立刻停掉它，必须先让用户点头；取消则开关回弹、不发请求
+      if (_serverEnabled && await _confirmSwitchToApp() != true) return;
+      if (!await _moveToAppChannel()) return;
+    }
+
+    var cfg = await _patch({'enabled': true, if (firstTime) 'copyFromGlobal': true}, report: false);
+    if (cfg == null && _lastFailure?.code == _channelLockedCode) {
+      // 兜底：通道被别处改过之类的竞态，服务端会回 channel_locked。
+      // 这时替用户把「关 → 切 → 再开」做完，而不是把错误原文丢给他自己悟。
+      if (!await _moveToAppChannel()) return;
+      cfg = await _patch({'enabled': true, if (firstTime) 'copyFromGlobal': true}, report: false);
+    }
+    if (cfg == null) {
+      _reportFailure('开启失败');
+      return;
+    }
+    if (!mounted) return;
+    await AppScope.read(context).setPushAlertsEnabled(true);
+    if (!mounted) return;
+    showMessage(context, '已开启提醒');
+  }
+
+  /// 关 → 切到 app。两步都必须成功；任一步失败就停在那一步并显示服务端原文。
+  Future<bool> _moveToAppChannel() async {
+    if (_serverEnabled) {
+      final paused = await _patch({'enabled': false}, report: false);
+      if (paused == null) {
+        _reportFailure('暂停推送失败');
+        return false;
+      }
+      if (mounted) showMessage(context, '已暂停推送');
+    }
+    final switched = await _patch({'deliverVia': 'app'}, report: false);
+    if (switched == null) {
+      _reportFailure('切换通道失败');
+      return false;
+    }
+    if (mounted) showMessage(context, '已切到 App 通知');
+    return true;
+  }
+
+  /// 非 app → app 的二次确认：换通道会立刻改变投递去向，不能只是「顺手」发生。
+  Future<bool?> _confirmSwitchToApp() {
+    final from = _channelLabel(_channel);
+    return showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('切到 App 通知？'),
+        content: Text('开启 App 提醒需要把推送通道从 $from 切到 App，切换后 $from 不再推送。继续？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('继续')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _disableAlerts() async {
+    // 先停本机：常驻通知与长连接立刻消失
+    await AppScope.read(context).setPushAlertsEnabled(false);
+    // 只对 app 通道写 enabled:false —— 别的通道不归这个页面管，更不能顺手改通道
+    if (_channel != 'app') return;
+    await _patch({'enabled': false});
+  }
+
+  void _reportFailure(String fallback) {
+    if (!mounted) return;
+    showMessage(context, _lastFailure?.message ?? fallback);
+  }
+
+  String _channelLabel(String channel) {
+    switch (channel) {
+      case 'app':
+        return 'App 通知';
+      case 'webhook':
+        return 'Webhook';
+      default:
+        return 'Telegram';
+    }
   }
 
   List<String> get _orderedObtains =>
@@ -176,8 +273,9 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
       next.remove(key);
     }
     if (next.isEmpty) {
-      // 一个都不留 = 一条都不推，不是「不限」：提示后不提交，也不悄悄改用户的选择
-      showMessage(context, '至少保留一种形态');
+      // 空数组在服务端是「不限（全部形态）」——默认只要 free 的人手滑取消最后一个，
+      // 就会静默变成「连需付费/推广都推」。所以这里先拦一下：要「不限」得明确表达。
+      showMessage(context, '至少保留一种形态（一个都不勾在服务端等于「不限」）');
       return;
     }
     setState(() => _obtainModes = next);
@@ -234,10 +332,12 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
       showMessage(context, '先登录再配置推送');
       return;
     }
-    final cfg = await _patch({'copyFromGlobal': true, 'deliverVia': 'app'});
+    // 只发 copyFromGlobal：复制规则与通道无关，**绝不能**顺手带 deliverVia ——
+    // 那就成了「开着推送切通道」，服务端会直接回 channel_locked（Telegram 用户会突然停推）。
+    final cfg = await _patch({'copyFromGlobal': true});
     if (cfg == null || !mounted) return;
     if (!cfg.adopted) {
-      showMessage(context, '服务端没有执行复制（当前不在 App 通道），设置未改动');
+      showMessage(context, '服务端没有执行复制，设置未改动');
       return;
     }
     showMessage(
@@ -320,6 +420,18 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
             '保持一条后台连接；有新条目时发系统通知，点通知直接打开条目。',
             style: AppType.meta.copyWith(color: colors.ink500),
           ),
+          const SizedBox(height: AppSpace.xs),
+          // 通道必须可见：换通道会立刻改变投递去向，不能靠猜
+          Row(
+            children: [
+              Text('当前通道', style: AppType.micro.copyWith(color: colors.ink400)),
+              const SizedBox(width: AppSpace.sm),
+              Text(
+                _channelLabel(_channel),
+                style: AppType.micro.copyWith(color: colors.ink600, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
           const SizedBox(height: AppSpace.sm),
           Divider(height: 1, thickness: 1, color: colors.line),
           const SizedBox(height: AppSpace.sm),
@@ -374,10 +486,27 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
   }
 
   Widget _obtainsCard(AppColors colors, bool enabled) {
+    final total = PushSettingsPage.obtainKeys.length;
+    final empty = _obtainModes.isEmpty;
+    // 还没拿到服务端设置（未登录 / 加载中）时不能显示「不限」：那时我们并不知道用户的配置，
+    // 和分类一样用「已选 — / N」，不然会凭空宣称「你是不限」。
+    final hasSettings = _settings != null;
     return _section(
       colors,
       title: '形态',
-      caption: '只推勾上的形态。至少保留一种。',
+      // [] 在服务端是「不限」，不是「一个都不推」：必须显式这么写，
+      // 否则用户看到「一个都没勾」会点一下反而把范围从「全部」收窄成单选。
+      trailing: Text(
+        !hasSettings
+            ? '已选 — / $total'
+            : empty
+                ? '不限（全部形态）'
+                : '已选 ${_obtainModes.length} / $total',
+        style: AppType.micro.copyWith(color: colors.ink400, fontFeatures: AppType.tabular),
+      ),
+      caption: hasSettings && empty
+          ? '一个都不勾 = 不限（全部形态），不是「一条都不推」。'
+          : '只推勾上的形态；取消最后一个会先拦一下，避免手滑变成「什么都推」。',
       child: Wrap(
         spacing: AppSpace.sm,
         runSpacing: AppSpace.sm,
@@ -519,26 +648,37 @@ class _PushSettingsPageState extends State<PushSettingsPage> {
 
   /// 试算卡片。
   ///
-  /// 标题用 `instantTotal`（够格即时推送的条数）而不是 `matched`：`matched` 是「通过规则
-  /// 筛选」的条数，**不随最低分变**（服务端的 `decide` 在 `matched` 之后才跑），拿它当标题
-  /// 会让用户拖完滑块觉得试算坏了。`matched` 放在副行，用来对照「筛过多少条」。
+  /// 标题把「即时」和「攒批」**分开写**，不合成一个总数：合成「共 13 条」会被读成
+  /// 「马上会收到 13 条」，而攒批要等 `batchIntervalMin` 才会发出去，分开写才不骗人。
+  /// 也不要用 `matched` 当标题 —— 那是「通过规则筛选」的条数，不随最低分变
+  /// （服务端 `decide` 在它之后才跑），拿它当标题会让用户拖完滑块以为试算坏了。
+  ///
+  /// `batchIntervalMin === 0` 表示**攒批功能关着**，不是「这批没命中」，
+  /// 所以那种情况写「攒批已关闭」，绝不能写「攒批 0 条」。
   Widget _previewCard(AppColors colors) {
     final preview = _preview;
+    final batchClosed = preview?.batchIntervalMin == 0;
+    final headline = preview == null
+        ? ''
+        : batchClosed
+            ? '即时 ${preview.instantTotal} 条 · 攒批已关闭'
+            : '即时 ${preview.instantTotal} 条 · 攒批 ${preview.batchTotal} 条';
     return _panel(
       colors,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (preview != null) ...[
-            Text('按当前设置命中 ${preview.instantTotal} 条', style: AppType.bodyStrong.copyWith(color: colors.ink950)),
+            Text(headline, style: AppType.bodyStrong.copyWith(color: colors.ink950)),
             const SizedBox(height: 2),
             Text(
-              '其中即时 ${preview.instantTotal} · 攒批 ${preview.batchTotal} · 通过筛选 ${preview.matched} / 扫描 ${preview.scanned} 条',
+              '通过筛选 ${preview.matched} / 扫描 ${preview.scanned} 条',
               style: AppType.micro.copyWith(color: colors.ink400, fontFeatures: AppType.tabular),
             ),
             const SizedBox(height: AppSpace.sm),
             Text(
-              '口径：按规则命中算，不等于一定推送 —— 实际还受每小时频控、免打扰时段、攒批与去重影响。',
+              '口径：按规则命中算，不等于一定推送 —— 实际还受每小时频控、免打扰时段、攒批与去重影响；'
+              '限时/兑换码类条目先经过获取方式判定，不受最低分影响。',
               style: AppType.meta.copyWith(color: colors.ink500),
             ),
           ] else

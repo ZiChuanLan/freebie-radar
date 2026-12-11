@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:radar/api.dart';
 import 'package:radar/app_state.dart';
+import 'package:radar/models.dart';
 import 'package:radar/pages/push_settings_page.dart';
 import 'package:radar/push_notifications.dart';
 import 'package:radar/push_socket.dart';
@@ -33,7 +34,9 @@ class FakeSocket implements PushSocket {
   @override
   Future<void> close() async {
     if (!_closed.isCompleted) _closed.complete();
-    if (!_frames.isClosed) await _frames.close();
+    // 不能 await 广播控制器的 close()：widget 测试的假时钟里它等不到 done 事件，
+    // 会把 AppState 的停机流程卡死（只影响这个测试替身）。
+    unawaited(_frames.close());
   }
 
   Future<void> emit(String frame) async {
@@ -90,6 +93,13 @@ Future<AppState> pumpPage(
   return state;
 }
 
+/// 点完开关后要等「断连接」那条真实异步链跑完：widget 测试的假时钟不会推进它，
+/// 不给一次真实事件循环的话，`setPushAlertsEnabled(false)` 之后的代码根本不会执行。
+Future<void> settleRealAsync(WidgetTester tester) async {
+  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  await tester.pumpAndSettle();
+}
+
 /// SnackBar 里的原文（`showMessage` 用 [SelectableText]）。
 List<String> snackTexts(WidgetTester tester) {
   final texts = <String>[];
@@ -105,6 +115,18 @@ List<String> snackTexts(WidgetTester tester) {
   }
   return texts;
 }
+
+/// 把假配置换成指定通道 / 开关状态（`MyPushSettings` 不可变）。
+MyPushSettings withChannel(MyPushSettings settings, {required String deliverVia, required bool enabled}) =>
+    MyPushSettings(
+      kinds: settings.kinds,
+      obtainModes: settings.obtainModes,
+      categories: settings.categories,
+      instantScore: settings.instantScore,
+      batchScore: settings.batchScore,
+      deliverVia: deliverVia,
+      enabled: enabled,
+    );
 
 void main() {
   testWidgets('未登录：整页置灰、不发任何推送接口请求', (tester) async {
@@ -140,8 +162,26 @@ void main() {
     await tester.tap(find.text('直接白嫖'));
     await tester.pumpAndSettle();
 
-    expect(api.pushPatches, isEmpty, reason: '全取消不是合法设置，不能提交');
+    expect(api.pushPatches, isEmpty, reason: '一个都不留不是合法设置，不能提交');
     expect(snackTexts(tester).any((text) => text.contains('至少保留一种形态')), isTrue);
+  });
+
+  testWidgets('形态：[] 显示成「不限（全部形态）」且不会自己写入任何取值', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = const MyPushSettings(
+      kinds: ['freebie'],
+      obtainModes: [],
+      categories: [],
+      instantScore: 70,
+      batchScore: 60,
+      deliverVia: 'app',
+      enabled: false,
+    );
+    await pumpPage(tester, api);
+
+    expect(find.text('不限（全部形态）'), findsOneWidget);
+    expect(find.textContaining('一个都不勾 = 不限（全部形态）'), findsOneWidget);
+    expect(api.pushPatches, isEmpty, reason: '空数组是「不限」，不能加载后自动写一个取值进去');
   });
 
   testWidgets('形态：勾上抽奖后提交的是 obtainModes（六种形态都露出）', (tester) async {
@@ -190,19 +230,22 @@ void main() {
 
     expect(api.pushPatches.last.keys, contains('instantScore'));
     expect(api.pushPatches.last.keys, isNot(contains('minScore')));
+    expect(api.pushPatches.last.keys, isNot(contains('batchScore')), reason: '攒批门槛由服务端按比例推导');
     expect(api.pushPatches.last['instantScore'], 85);
     expect(find.text('85 分'), findsOneWidget);
   });
 
-  testWidgets('试算：命中数随最低分变化，且带「不等于一定推送」的口径说明', (tester) async {
+  testWidgets('试算：标题把即时与攒批分开写，且随最低分变化', (tester) async {
     final api = FakeRadarApi()..loggedIn = true;
     await pumpPage(tester, api);
 
     await tester.tap(find.text('试算'));
     await tester.pumpAndSettle();
     expect(api.previewCalls, 1);
-    expect(find.text('按当前设置命中 7 条'), findsOneWidget);
+    expect(find.text('即时 7 条 · 攒批 10 条'), findsOneWidget, reason: '两个数分开写，不合成总数');
+    expect(find.text('通过筛选 10 / 扫描 10 条'), findsOneWidget);
     expect(find.textContaining('按规则命中算，不等于一定推送'), findsOneWidget);
+    expect(find.textContaining('限时/兑换码类条目先经过获取方式判定，不受最低分影响'), findsOneWidget);
 
     final slider = tester.widget<Slider>(find.byType(Slider));
     slider.onChanged!(85);
@@ -210,42 +253,143 @@ void main() {
     slider.onChangeEnd!(85);
     await tester.pumpAndSettle();
 
-    expect(find.text('按当前设置命中 3 条'), findsOneWidget, reason: '改阈值后试算要跟着刷新');
+    expect(find.text('即时 3 条 · 攒批 10 条'), findsOneWidget, reason: '改阈值后试算要跟着刷新');
     expect(api.previewCalls, 2);
   });
 
-  testWidgets('复制全站规则：提交 copyFromGlobal + deliverVia，并按回包回填', (tester) async {
+  testWidgets('试算：batchIntervalMin=0 时写「攒批已关闭」，不是「攒批 0」', (tester) async {
     final api = FakeRadarApi()..loggedIn = true;
+    api.previewBatchIntervalMin = 0;
+    api.previewBatchTotal = 0;
     await pumpPage(tester, api);
+
+    await tester.tap(find.text('试算'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('即时 7 条 · 攒批已关闭'), findsOneWidget);
+    expect(find.textContaining('攒批 0'), findsNothing, reason: '关着不等于没命中，不能写 0 条');
+  });
+
+  testWidgets('当前通道：显示服务端 channel；复制只发 copyFromGlobal', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = withChannel(api.pushSettings, deliverVia: 'telegram', enabled: true);
+    await pumpPage(tester, api);
+
+    expect(find.text('当前通道'), findsOneWidget);
+    expect(find.text('Telegram'), findsOneWidget);
 
     await tester.tap(find.text('复制全站规则'));
     await tester.pumpAndSettle();
 
-    expect(api.pushPatches.last, {'copyFromGlobal': true, 'deliverVia': 'app'});
-    // 回填自服务端：全站 instantScore=88、categories 两项
-    expect(find.text('88 分'), findsOneWidget);
-    expect(find.text('已选 2 / 2'), findsOneWidget);
+    // 复制规则与通道无关：绝不能带 deliverVia，否则就是「开着推送切通道」
+    expect(api.pushPatches.last, {'copyFromGlobal': true});
+    expect(find.text('88 分'), findsOneWidget, reason: '全站 instantScore');
+    expect(find.text('已选 2 / 2'), findsOneWidget, reason: '全站 categories 两项');
+    expect(find.text('已选 6 / 6'), findsOneWidget, reason: '全站 obtainModes 六项');
     final messages = snackTexts(tester).join('\n');
     expect(messages.contains('已复制全站规则'), isTrue);
     expect(messages.contains('这是拷贝，不是跟随'), isTrue, reason: '必须写明不是跟随');
+    // 通道与开关都不该被复制改掉
+    expect(api.pushSettings.deliverVia, 'telegram');
+    expect(api.pushSettings.enabled, isTrue);
   });
 
-  testWidgets('首次开启：规则仍是出厂默认时带 copyFromGlobal，并起本机提醒', (tester) async {
+  testWidgets('首次开启（通道已是 app）：只发 enabled + copyFromGlobal，不带 deliverVia', (tester) async {
     final api = FakeRadarApi()..loggedIn = true;
     final host = NoopPushNotificationHost();
     final sockets = <FakeSocket>[];
     final state = await pumpPage(tester, api, host: host, sockets: sockets);
 
     await tester.tap(find.byType(Switch));
-    await tester.pumpAndSettle();
+    await settleRealAsync(tester);
 
     final patch = api.pushPatches.single;
-    expect(patch['deliverVia'], 'app');
     expect(patch['enabled'], true);
     expect(patch['copyFromGlobal'], true, reason: '首次开启不复制反而比网页少收');
+    expect(patch.containsKey('deliverVia'), isFalse, reason: '通道已经是 app，不需要也不允许换通道');
     expect(state.pushAlertsEnabled, isTrue);
     expect(host.running, isTrue);
     expect(sockets, isNotEmpty, reason: '开启后要建长连接');
+  });
+
+  testWidgets('开启（Telegram 正在推）：先确认，再走 关 → 切 → 开 三步', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = withChannel(api.pushSettings, deliverVia: 'telegram', enabled: true);
+    final host = NoopPushNotificationHost();
+    final state = await pumpPage(tester, api, host: host);
+
+    await tester.tap(find.byType(Switch));
+    await settleRealAsync(tester);
+
+    expect(find.textContaining('从 Telegram 切到 App'), findsOneWidget, reason: '换通道会停掉原通道，必须先确认');
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+
+    expect(api.pushPatches, hasLength(3));
+    expect(api.pushPatches[0], {'enabled': false}, reason: '第一步必须先关推送');
+    expect(api.pushPatches[1], {'deliverVia': 'app'}, reason: '第二步才切通道');
+    expect(api.pushPatches[2], {'enabled': true, 'copyFromGlobal': true}, reason: '第三步再开启');
+    expect(api.pushSettings.deliverVia, 'app');
+    expect(api.pushSettings.enabled, isTrue);
+    expect(state.pushAlertsEnabled, isTrue);
+    expect(host.running, isTrue);
+    expect(snackTexts(tester).any((text) => text.contains('已开启提醒')), isTrue);
+  });
+
+  testWidgets('开启（Telegram 正在推）点了取消：开关回弹、一个请求都不发', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = withChannel(api.pushSettings, deliverVia: 'telegram', enabled: true);
+    final host = NoopPushNotificationHost();
+    final state = await pumpPage(tester, api, host: host);
+
+    await tester.tap(find.byType(Switch));
+    await settleRealAsync(tester);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    expect(api.pushPatches, isEmpty);
+    expect(api.pushSettings.deliverVia, 'telegram');
+    expect(state.pushAlertsEnabled, isFalse);
+    expect(host.running, isFalse);
+  });
+
+  testWidgets('开启（Telegram 没开）：不打扰确认，直接 切 → 开 两步', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = withChannel(api.pushSettings, deliverVia: 'telegram', enabled: false);
+    await pumpPage(tester, api);
+
+    await tester.tap(find.byType(Switch));
+    await settleRealAsync(tester);
+
+    expect(find.textContaining('从 Telegram 切到 App'), findsNothing);
+    expect(api.pushPatches, hasLength(2));
+    expect(api.pushPatches[0], {'deliverVia': 'app'});
+    expect(api.pushPatches[1], {'enabled': true, 'copyFromGlobal': true});
+  });
+
+  testWidgets('关闭（非 app 通道）：只停本机，不写服务端配置', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    api.pushSettings = withChannel(api.pushSettings, deliverVia: 'telegram', enabled: true);
+    final state = await pumpPage(tester, api);
+    await state.setPushAlertsEnabled(true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Switch));
+    await settleRealAsync(tester);
+    expect(state.pushAlertsEnabled, isFalse);
+    expect(api.pushPatches, isEmpty, reason: '关提醒不改别人通道上的配置');
+  });
+
+  testWidgets('关闭（app 通道）：只写 enabled:false', (tester) async {
+    final api = FakeRadarApi()..loggedIn = true;
+    final state = await pumpPage(tester, api);
+    await state.setPushAlertsEnabled(true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(Switch));
+    await settleRealAsync(tester);
+    expect(state.pushAlertsEnabled, isFalse);
+    expect(api.pushPatches.single, {'enabled': false});
   });
 
   testWidgets('notice 帧：只弹一条提示，不当成条目、不触发打开详情', (tester) async {
@@ -261,7 +405,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(sockets, hasLength(1));
 
-    await sockets.single.emit('{"type":"notice","text":"资源雷达测试消息","at":"2026-12-12T00:00:00.000Z"}');
+    // 就算 notice 里塞了一个合法 item，也只能弹提示、不能触发条目回调
+    await sockets.single.emit(
+      '{"type":"notice","text":"资源雷达测试消息","item":{"id":42,"title":"不该被当成条目"}}',
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 

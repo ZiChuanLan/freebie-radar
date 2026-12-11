@@ -200,6 +200,10 @@ class FakeRadarApi implements RadarApi {
   /// 试算候选条目的分数：命中数 = 不低于 `instantScore` 的条数，改阈值时数字会变。
   List<int> previewScores = const [95, 92, 88, 84, 80, 76, 72, 68, 64, 60];
 
+  /// 试算返回的攒批条数与 `caps.batchIntervalMin`（0 = 攒批功能关着）。
+  int previewBatchTotal = 10;
+  int previewBatchIntervalMin = 30;
+
   void _requireLoginForPush() {
     if (loggedIn) return;
     throw const ApiFailure(
@@ -216,33 +220,58 @@ class FakeRadarApi implements RadarApi {
   Future<MyPushConfig> getMyPush() async {
     pushGets += 1;
     _requireLoginForPush();
-    return MyPushConfig(settings: pushSettings, defaults: pushDefaults);
+    return MyPushConfig(
+      settings: pushSettings,
+      defaults: pushDefaults,
+      channel: pushSettings.deliverVia,
+      enabled: pushSettings.enabled,
+    );
   }
 
   @override
   Future<MyPushConfig> patchMyPush(Map<String, dynamic> patch) async {
     pushPatches.add(Map<String, dynamic>.from(patch));
     _requireLoginForPush();
-    // 服务端语义：copyFromGlobal 只要求「在 app 通道」，满足就整份覆盖五项，
-    // 客户端同时提交的同名字段一律不生效。
-    final adopted = patch['copyFromGlobal'] == true &&
-        ((patch['deliverVia'] as String?) ?? pushSettings.deliverVia) == 'app';
-    final rules = adopted ? globalPush : pushSettings;
+    final cur = pushSettings;
+    final nextEnabled = (patch['enabled'] as bool?) ?? cur.enabled;
+    final nextVia = (patch['deliverVia'] as String?) ?? cur.deliverVia;
+    // 服务端强护栏：开着推送换通道一律 400（任何方向）。App 的流程必须自己拆两步。
+    if (nextVia != cur.deliverVia && nextEnabled) {
+      throw const ApiFailure(
+        'HTTP 400 Bad Request\nhttp://radar.test/api/me/push\n\n'
+        '请先关闭推送 → 切换通道 → 再开启推送（通道在开启状态下不能直接切换）',
+        status: 400,
+        code: 'channel_locked',
+      );
+    }
+    // 服务端语义：copyFromGlobal 与通道无关，整份覆盖五项；不改通道也不改开关。
+    final adopted = patch['copyFromGlobal'] == true;
+    final rules = adopted ? globalPush : cur;
     final instant =
         adopted ? rules.instantScore : ((patch['instantScore'] as num?)?.toInt() ?? rules.instantScore);
     var batch = adopted ? rules.batchScore : ((patch['batchScore'] as num?)?.toInt() ?? rules.batchScore);
+    if (!adopted && patch['instantScore'] != null && patch['batchScore'] == null) {
+      // 与服务端一致：只改即时门槛时按出厂比例（batchScore/instantScore = 60/70）重算攒批门槛
+      batch = (instant * pushDefaults.batchScore / pushDefaults.instantScore).round();
+    }
     if (batch > instant) batch = instant;
 
     pushSettings = MyPushSettings(
-      kinds: adopted ? rules.kinds : _patchedList(patch['kinds'], rules.kinds),
-      obtainModes: adopted ? rules.obtainModes : _patchedList(patch['obtainModes'], rules.obtainModes),
-      categories: adopted ? rules.categories : _patchedList(patch['categories'], rules.categories),
+      kinds: adopted ? rules.kinds : _patchedList(patch['kinds'], cur.kinds),
+      obtainModes: adopted ? rules.obtainModes : _patchedList(patch['obtainModes'], cur.obtainModes),
+      categories: adopted ? rules.categories : _patchedList(patch['categories'], cur.categories),
       instantScore: instant,
       batchScore: batch,
-      deliverVia: (patch['deliverVia'] as String?) ?? rules.deliverVia,
-      enabled: (patch['enabled'] as bool?) ?? rules.enabled,
+      deliverVia: nextVia,
+      enabled: nextEnabled,
     );
-    return MyPushConfig(settings: pushSettings, adopted: adopted, defaults: pushDefaults);
+    return MyPushConfig(
+      settings: pushSettings,
+      adopted: adopted,
+      defaults: pushDefaults,
+      channel: nextVia,
+      enabled: nextEnabled,
+    );
   }
 
   @override
@@ -256,7 +285,8 @@ class FakeRadarApi implements RadarApi {
       matched: previewScores.length,
       scanned: previewScores.length,
       instantTotal: instant,
-      batchTotal: 0,
+      batchTotal: previewBatchTotal,
+      batchIntervalMin: previewBatchIntervalMin,
     );
   }
 }

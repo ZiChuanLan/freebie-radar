@@ -11,13 +11,16 @@ import 'models.dart';
 /// [message] 是给用户直接看的原文，不加「请稍后重试」这类兜底话术，
 /// 免得排查时看不出到底是连不上、401 还是响应不是 JSON。
 class ApiFailure implements Exception {
-  const ApiFailure(this.message, {this.status, this.needLogin = false, this.uri});
+  const ApiFailure(this.message, {this.status, this.needLogin = false, this.uri, this.code});
 
   final String message;
   final int? status;
 
   /// 服务端明确说「需要登录」（`{error, needLogin:true}` 或 401）。
   final bool needLogin;
+
+  /// 服务端在错误体里给的机器可读 code（如 `channel_locked`）。有它就别去猜文案。
+  final String? code;
   final Uri? uri;
 
   @override
@@ -258,6 +261,7 @@ class HttpRadarApi implements RadarApi {
           _describeFailure(response.statusCode, response.reasonPhrase, uri, text),
           status: response.statusCode,
           needLogin: response.statusCode == 401 || _bodySaysNeedLogin(text),
+          code: _errorCode(text),
           uri: uri,
         );
       }
@@ -302,6 +306,22 @@ class HttpRadarApi implements RadarApi {
       if (decoded is Map && decoded['error'] is String) {
         final error = (decoded['error'] as String).trim();
         return error.isEmpty ? null : error;
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
+
+  /// 服务端错误体里的机器可读 `code`（例如 `channel_locked`）。有它就别猜中文文案。
+  String? _errorCode(String body) {
+    final text = body.trim();
+    if (!text.startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map && decoded['code'] is String) {
+        final code = (decoded['code'] as String).trim();
+        return code.isEmpty ? null : code;
       }
     } on FormatException {
       return null;
