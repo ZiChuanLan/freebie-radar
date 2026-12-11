@@ -45,6 +45,27 @@ class PushService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * 用户从最近任务里划掉 App：常驻通知必须一起消失。
+     * 留着一条点不开的「保持消息提醒」比没有更糟，下次打开 App 会重新起服务。
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        onStateChanged?.invoke(false)
+        stopForegroundCompat()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    /**
+     * Android 15 起 dataSync 前台服务有 6 小时/24 小时限额，到点系统会回调这里。
+     * 处理方式与用户划掉 App 一致：收掉常驻通知、停服务；下次打开 App 重新起。
+     */
+    override fun onTimeout(startId: Int) {
+        onStateChanged?.invoke(false)
+        stopForegroundCompat()
+        stopSelf()
+    }
+
     override fun onDestroy() {
         running = false
         onStateChanged?.invoke(false)

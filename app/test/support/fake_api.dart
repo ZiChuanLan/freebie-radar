@@ -139,11 +139,15 @@ class FakeRadarApi implements RadarApi {
     return logged;
   }
 
+  /// 模拟「登出请求网络失败」：与真实现一致，本地会话照样先清掉，再把异常抛出去。
+  String? logoutError;
+
   @override
   Future<void> logout() async {
     loggedOutCalls.add('logout');
     loggedIn = false;
     user = null;
+    if (logoutError != null) throw ApiFailure(logoutError!);
   }
 
   @override

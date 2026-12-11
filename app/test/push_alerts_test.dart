@@ -154,4 +154,83 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(state.isLoggedIn, isFalse);
   });
+
+  test('断网退出：logout 抛错也要停掉服务与长连接、状态回到游客', () async {
+    final api = FakeRadarApi();
+    final host = NoopPushNotificationHost();
+    final sockets = <FakeSocket>[];
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+      pushSocketFactory: ({
+        required String baseUrl,
+        required SessionCookieStore session,
+        required void Function(PushItem item) onItem,
+      }) =>
+          PushSocketClient(
+        baseUrl: baseUrl,
+        session: session,
+        onItem: onItem,
+        opener: (uri, headers) async {
+          final socket = FakeSocket();
+          sockets.add(socket);
+          return socket;
+        },
+        backoff: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    await state.start();
+    await state.login('lan', 'secret');
+    await state.setPushAlertsEnabled(true);
+    await waitUntil(() => sockets.isNotEmpty && host.running);
+
+    // HttpRadarApi.logout 在 finally 清掉本地 Cookie 后仍会把网络异常抛出来
+    api.logoutError = '网络不可用';
+    await expectLater(state.logout(), throwsA(isA<ApiFailure>()));
+
+    await waitUntil(() => !host.running);
+    await sockets.single.closed.timeout(const Duration(seconds: 2));
+    expect(state.isLoggedIn, isFalse, reason: '本地会话已清，UI 必须回到游客');
+  });
+
+  test('通知权限被拒：开关保持关闭，不连长连接', () async {
+    final api = FakeRadarApi();
+    final host = NoopPushNotificationHost()..startResult = false;
+    final sockets = <FakeSocket>[];
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+      pushSocketFactory: ({
+        required String baseUrl,
+        required SessionCookieStore session,
+        required void Function(PushItem item) onItem,
+      }) =>
+          PushSocketClient(
+        baseUrl: baseUrl,
+        session: session,
+        onItem: onItem,
+        opener: (uri, headers) async {
+          final socket = FakeSocket();
+          sockets.add(socket);
+          return socket;
+        },
+        backoff: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    await state.start();
+    await state.login('lan', 'secret');
+
+    await state.setPushAlertsEnabled(true);
+
+    expect(state.pushAlertsEnabled, isFalse, reason: '权限被拒不能显示为已开启');
+    expect(host.running, isFalse);
+    expect(sockets, isEmpty);
+    expect(await state.prefs.readPushAlertsEnabled(), isFalse);
+  });
 }

@@ -294,13 +294,19 @@ class AppState extends ChangeNotifier {
   int get minTrustLevel => _bootstrap?.minTrustLevel ?? 0;
 
   Future<void> logout() async {
-    await _api.logout();
-    await _loadBootstrap();
-    // 登出后如果站点有登录墙，词表就又变成「游客不该取」的状态
-    await _syncTaxonomy(force: false);
-    notifyListeners();
-    // 退出登录：长连接与常驻通知一起停（服务端会话已经销毁，继续连着只会 401 重试）
-    await _syncPushAlerts();
+    try {
+      await _api.logout();
+    } finally {
+      // `HttpRadarApi.logout` 在 finally 里清掉本地 Cookie 后仍会把网络异常抛出来：
+      // 不管请求成没成，本地都已经是登出态，身份刷新与推送清理必须照做，
+      // 否则断网退出会把旧账号的前台服务与长连接留在后台。
+      await _loadBootstrap();
+      // 登出后如果站点有登录墙，词表就又变成「游客不该取」的状态
+      await _syncTaxonomy(force: false);
+      // 退出登录：长连接与常驻通知一起停（服务端会话已经销毁，继续连着只会 401 重试）
+      await _syncPushAlerts();
+      notifyListeners();
+    }
   }
 
   /// 换接口地址：持久化 + 换一套 API/会话/游客偏好。旧站点的状态一律不沿用。
@@ -352,7 +358,16 @@ class AppState extends ChangeNotifier {
       await _stopPushAlerts();
       return;
     }
-    await _pushHost.start();
+    // 通知权限被拒 / 前台服务起不来时如实回 false：开关必须跟着回到关闭，
+    // 否则用户会以为「已开启」，实际上一条通知都发不出来。
+    final started = await _pushHost.start();
+    if (!started) {
+      _pushAlertsEnabled = false;
+      await prefs.writePushAlertsEnabled(false);
+      notifyListeners();
+      await _stopPushAlerts();
+      return;
+    }
     final socket = _pushSocket ??= _pushSocketFactory(
       baseUrl: _baseUrl,
       session: _session,

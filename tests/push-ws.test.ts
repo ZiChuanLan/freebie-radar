@@ -116,6 +116,11 @@ function waitUntil(predicate: () => boolean, timeoutMs = 3_000, label = "条件"
   });
 }
 
+/** 给「等服务端主动关连接」这种断言兜个底：不靠 node:test 的超时。 */
+function timeoutAfter(ms: number, label: string): Promise<never> {
+  return new Promise((_, reject) => setTimeout(() => reject(new Error(`等待${label}超时（${ms}ms）`)), ms));
+}
+
 async function connect(cookie?: string): Promise<Client> {
   const ws = new OpenWebSocket(`ws://${origin}/api/push/ws`, cookie ? { headers: { Cookie: cookie } } : undefined);
   const messages: Json[] = [];
@@ -275,4 +280,36 @@ test("全站群推只发给没有 enabled 个人配置的在线用户，同一�
   configuredClient.ws.close();
   plainClient.ws.close();
   await waitUntil(() => pushWs.pushSocketConnectionCount() === 0, 2_000, "连接清理");
+});
+
+test("会话被删掉后，心跳复核把连接踢掉", async () => {
+  pushWs.setPushWsTimings({ pingIntervalMs: 10, idleTimeoutMs: 5_000, sessionCheckPings: 1 });
+  const user = createUser();
+  const client = await connect(user.cookie);
+  assert.equal(pushWs.pushSocketConnectionCount(user.id), 1);
+
+  // 模拟「会话在进程外被销毁」：退出登录 / 管理员停用都会删掉这一行
+  db.run("DELETE FROM sessions WHERE id = ?", user.cookie.replace("radar_session=", ""));
+  await Promise.race([client.closed, timeoutAfter(3_000, "会话失效断开")]);
+  await waitUntil(() => pushWs.pushSocketConnectionCount(user.id) === 0, 2_000, "连接清理");
+
+  pushWs.resetPushWsForTests();
+  assert.equal(pushWs.pushSocketConnectionCount(), 0);
+});
+
+test("同一账号最多 8 条连接，第 9 条踢掉最旧的", async () => {
+  const user = createUser();
+  const clients: Client[] = [];
+  for (let i = 0; i < 9; i += 1) clients.push(await connect(user.cookie));
+
+  await Promise.race([clients[0]!.closed, timeoutAfter(3_000, "最旧连接被踢")]);
+  assert.equal(pushWs.pushSocketConnectionCount(user.id), 8);
+
+  // 剩下 8 条都还在收：广播一次应全部命中
+  const delivered = pushWs.broadcastToUser(user.id, { type: "item", item: sampleItem(704), at: stamp });
+  assert.equal(delivered, 8);
+  await clients[8]!.waitFor((message) => message.type === "item");
+
+  for (const client of clients) client.ws.close();
+  await waitUntil(() => pushWs.pushSocketConnectionCount() === 0, 3_000, "连接清理");
 });

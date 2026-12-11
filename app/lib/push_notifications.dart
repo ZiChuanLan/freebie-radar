@@ -169,11 +169,13 @@ class NoopPushNotificationHost implements PushNotificationHost {
   final List<PushNotification> notifications = [];
   int? pendingItemId;
   bool disabledByUser = false;
+  /// 模拟通知权限被拒 / 服务起不来。
+  bool startResult = true;
 
   @override
   Future<bool> start() async {
-    running = true;
-    return true;
+    running = startResult;
+    return startResult;
   }
 
   @override

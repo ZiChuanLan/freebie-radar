@@ -1,6 +1,8 @@
 import type { Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
+import { getCookie } from "hono/cookie";
 import { get, all } from "./db.ts";
+import { getAccessControl } from "./access.ts";
 import { resolveIdentity, SESSION_COOKIE } from "./auth.ts";
 
 /**
@@ -40,8 +42,12 @@ type SocketLike = {
 
 type Connection = {
   userId: number;
+  /** 建立连接时用的会话 id：心跳里定期复核它是否还有效 */
+  sessionId: string;
   socket: SocketLike;
   lastSeenAt: number;
+  /** 已经发过多少次心跳，用来决定哪一拍复核会话 */
+  pings: number;
 };
 
 const connections = new Map<number, Set<Connection>>();
@@ -49,6 +55,10 @@ const connections = new Map<number, Set<Connection>>();
 /** 心跳与空闲阈值；测试通过 setPushWsTimings 注入毫秒级值。 */
 let pingIntervalMs = 30_000;
 let idleTimeoutMs = 90_000;
+/** 每 N 次心跳复核一次会话（默认 10 拍 ≈ 5 分钟）；测试注入 1 让下一拍就复核。 */
+let sessionCheckPings = 10;
+/** 每个用户最多同时持有几条连接，超了踢最旧的那条。 */
+const MAX_CONNECTIONS_PER_USER = 8;
 let heartbeat: ReturnType<typeof setInterval> | null = null;
 
 /* ------------------------------------------------------------------ *
@@ -84,11 +94,17 @@ function detach(connection: Connection, close: boolean): void {
 }
 
 /** 供 HTTP 升级成功后登记；返回的连接对象由 close/error 回调负责摘除。 */
-export function registerPushConnection(userId: number, socket: SocketLike): Connection {
-  const connection: Connection = { userId, socket, lastSeenAt: Date.now() };
+export function registerPushConnection(userId: number, socket: SocketLike, sessionId: string): Connection {
+  const connection: Connection = { userId, sessionId, socket, lastSeenAt: Date.now(), pings: 0 };
   const set = connections.get(userId) ?? new Set<Connection>();
   set.add(connection);
   connections.set(userId, set);
+  // 同一账号最多留 8 条：Set 按插入顺序迭代，第一个就是最旧的
+  while (set.size > MAX_CONNECTIONS_PER_USER) {
+    const oldest = set.values().next().value;
+    if (!oldest) break;
+    detach(oldest, true);
+  }
   ensureHeartbeat();
   return connection;
 }
@@ -102,10 +118,34 @@ export function unregisterPushConnection(connection: Connection): void {
   detach(connection, false);
 }
 
+/** 会话是否还能代表这个用户：会话行还在、未过期、用户没被停用、站点没暂停个人端。 */
+function sessionStillValid(sessionId: string, userId: number): boolean {
+  if (!sessionId) return false;
+  const row = get<{ disabled: number; expires_at: string }>(
+    `SELECT u.disabled, s.expires_at
+       FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.id = ? AND s.user_id = ?`,
+    sessionId,
+    userId,
+  );
+  if (!row) return false;
+  if (row.disabled === 1) return false;
+  if (row.expires_at <= new Date().toISOString()) return false;
+  const access = getAccessControl();
+  return !(!access.loginEnabled && access.suspendUserSessionsOnClose);
+}
+
 function heartbeatTick(now: number): void {
   for (const set of [...connections.values()]) {
     for (const connection of [...set]) {
       if (now - connection.lastSeenAt > idleTimeoutMs) {
+        detach(connection, true);
+        continue;
+      }
+      connection.pings += 1;
+      // 会话可能在这个进程之外被销毁（退出登录 / 管理员停用 / 站点关闭登录）：
+      // 每隔几拍复核一次，失效就主动断开，而不是等到客户端下次重连才 401。
+      if (sessionCheckPings > 0 && connection.pings % sessionCheckPings === 0 && !sessionStillValid(connection.sessionId, connection.userId)) {
         detach(connection, true);
         continue;
       }
@@ -347,13 +387,15 @@ export function registerPushWebSocket(app: Hono, upgradeWebSocket: UpgradeWebSoc
       // 中间件已经挡过一次；这里再判一次是因为 upgradeWebSocket 的上下文与普通请求
       // 不是同一份对象，宁可多查一次库也不能给匿名连接发数据。
       if (!userId) return {};
+      // 会话 id 留给心跳复核：客户端只带 Cookie 握手一次，之后每次心跳都用它回查会话是否还有效
+      const sessionId = getCookie(c, SESSION_COOKIE) ?? "";
       let connection: Connection | null = null;
       return {
         onOpen(_event, ws) {
           connection = registerPushConnection(userId, {
             send: (data) => ws.send(data),
             close: () => ws.close(1000, "closed"),
-          });
+          }, sessionId);
           ws.send(JSON.stringify({ type: "hello", userId } satisfies PushWsMessage));
         },
         onMessage(_event, _ws) {
@@ -375,11 +417,11 @@ export function registerPushWebSocket(app: Hono, upgradeWebSocket: UpgradeWebSoc
 /* ------------------------------------------------------------------ *
  * 测试辅助
  * ------------------------------------------------------------------ */
-
-/** 只给测试用：把心跳阈值压到毫秒级。 */
-export function setPushWsTimings(timings: { pingIntervalMs?: number; idleTimeoutMs?: number }): void {
+/** 只给测试用：把心跳与会话复核阈值压到毫秒级 / 每拍一次。 */
+export function setPushWsTimings(timings: { pingIntervalMs?: number; idleTimeoutMs?: number; sessionCheckPings?: number }): void {
   if (timings.pingIntervalMs !== undefined) pingIntervalMs = timings.pingIntervalMs;
   if (timings.idleTimeoutMs !== undefined) idleTimeoutMs = timings.idleTimeoutMs;
+  if (timings.sessionCheckPings !== undefined) sessionCheckPings = timings.sessionCheckPings;
   if (heartbeat) {
     clearInterval(heartbeat);
     heartbeat = null;
@@ -397,6 +439,7 @@ export function resetPushWsForTests(): void {
   configuredCache = null;
   pingIntervalMs = 30_000;
   idleTimeoutMs = 90_000;
+  sessionCheckPings = 10;
   if (heartbeat) {
     clearInterval(heartbeat);
     heartbeat = null;

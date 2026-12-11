@@ -24,6 +24,8 @@ class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
     private var pendingItemId: Int? = null
     private var pushChannel: MethodChannel? = null
+    // 等 POST_NOTIFICATIONS 结果的那次 start 调用：结果回来之前不能提前回 true
+    private var pendingStartResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,9 +64,16 @@ class MainActivity : FlutterActivity() {
         push.setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
-                    requestNotificationPermission()
-                    PushService.start(this)
-                    result.success(true)
+                    // 通知权限没给就别假装起来了：Dart 侧拿 false 会把开关置回关闭。
+                    if (notificationPermissionGranted()) {
+                        result.success(startServiceSafely())
+                    } else if (pendingStartResult != null) {
+                        // 已经有一次「等权限结果」的 start 没回来：这条如实回 false，别把前一次晾着
+                        result.success(false)
+                    } else {
+                        pendingStartResult = result
+                        requestNotificationPermission()
+                    }
                 }
                 "stop" -> {
                     PushService.stop(this)
@@ -96,6 +105,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        // 权限对话框还没回就退出页面：把等在 start 上的 Dart future 收掉，别让它永远挂着
+        pendingStartResult?.success(false)
+        pendingStartResult = null
         pushChannel = null
         PushService.onStateChanged = null
         PushService.onDisabledByUser = null
@@ -119,11 +131,31 @@ class MainActivity : FlutterActivity() {
             pendingItemId = id
         }
     }
+    private fun notificationPermissionGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (notificationPermissionGranted()) return
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+    }
+
+    /** 起服务可能因为系统限制（后台启动前台服务、权限被撤）抛异常：如实回 false。 */
+    private fun startServiceSafely(): Boolean =
+        try {
+            PushService.start(this)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val pending = pendingStartResult
+        pendingStartResult = null
+        pending?.success(if (granted) startServiceSafely() else false)
     }
 
     companion object {
