@@ -321,7 +321,7 @@ class _ProfilePageState extends State<ProfilePage> {
               if (trailing != null) ...[const SizedBox(width: AppSpace.sm), trailing],
               if (showChevron) ...[
                 const SizedBox(width: AppSpace.xs),
-                Icon(Icons.chevron_right, size: 18, color: colors.ink300),
+                Icon(Icons.chevron_right, size: 18, color: colors.ink400),
               ],
             ],
           ),

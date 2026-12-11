@@ -280,8 +280,10 @@ class _FeedPageState extends State<FeedPage> {
         (key: FixedView.hidden.key, label: FixedView.hidden.label),
       ],
     ];
+    // 整条频道区与药丸的高度都跟着系统字号走：写死 44/32 时 1.6× 起文字会被裁掉。
+    final scaler = MediaQuery.textScalerOf(context);
     return SizedBox(
-      height: 44,
+      height: scaler.scale(44),
       child: ListView.separated(
         controller: _channelScrollController,
         scrollDirection: Axis.horizontal,
@@ -309,26 +311,41 @@ class _FeedPageState extends State<FeedPage> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return SizedBox(
-      key: key,
-      height: 44,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: AppRadius.mdAll,
-        child: Center(
-          child: Container(
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: selected ? colors.accentSoft : Colors.transparent,
-              borderRadius: AppRadius.mdAll,
-            ),
-            child: Text(
-              label,
-              style: AppType.body.copyWith(
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? colors.accent : colors.ink500,
+    final scaler = MediaQuery.textScalerOf(context);
+    return Semantics(
+      // TalkBack 要能念出「当前频道」：只给 InkWell 的话读屏只知道它可点。
+      button: true,
+      selected: selected,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: SizedBox(
+        key: key,
+        height: scaler.scale(44),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: AppRadius.mdAll,
+          child: Center(
+            child: Container(
+              // 下限而非写死高度：字号放大时药丸跟着长高，不再裁字。
+              constraints: BoxConstraints(minHeight: scaler.scale(32)),
+              padding: EdgeInsets.symmetric(
+                horizontal: AppSpace.md,
+                vertical: scaler.scale(5),
+              ),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected ? colors.accentSoft : Colors.transparent,
+                borderRadius: AppRadius.mdAll,
+              ),
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: AppType.body.copyWith(
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected ? colors.accent : colors.ink500,
+                ),
               ),
             ),
           ),

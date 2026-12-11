@@ -13,6 +13,9 @@ const double _textSlot = 14;
 /// 语义徽标的固定槽宽：「有条件」约 45，留 3dp 余量不让它撑破。
 const double _badgeSlot = 48;
 
+/// 量宽与真实排版之间的安全余量（见 `_metaRow`）。
+const double _fitSlack = 8;
+
 /// 列表里的一行。
 ///
 /// 信息密度按「标题两行 + 一行元信息」控制：未读用标题字重 + 左侧小圆点，
@@ -137,10 +140,19 @@ class ItemTile extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final timeWidth = _measure(context, timeText, timeStyle);
-        // 有徽标时给它一个固定宽的槽（「有条件」约 45 < 48）：跨行徽标左边缘对齐，
-        // 时间右对齐所以始终在同一条线上；没有徽标的行不占槽，元信息能多显示一点。
-        final badgeSpace = badge == null ? 0.0 : _badgeSlot + AppSpace.sm;
-        final available = constraints.maxWidth - timeWidth - AppSpace.sm - badgeSpace;
+        // 徽标槽宽随系统字号缩放（`_badgeSlot` 是 1.0× 的度量）：写死 48 时
+        // 1.3× 的「有条件」只分到 48 宽，会折成两行把整行顶高。
+        // 实际宽度取「缩放后的槽宽」和「文字实际宽度 + 内边距」的较大者，
+        // 元信息据此让位，既不会压字也不会溢出。
+        final scaler = MediaQuery.textScalerOf(context);
+        final slot = scaler.scale(_badgeSlot);
+        final pillWidth = badge == null ? 0.0 : _measure(context, badge.label, AppType.micro) + 12;
+        final badgeWidth = badge == null ? 0.0 : (pillWidth > slot ? pillWidth : slot);
+        final badgeSpace = badge == null ? 0.0 : badgeWidth + AppSpace.sm;
+        // 留 8 的余量：TextPainter 量到的宽度和 Text 真正排版会差一两个像素，
+        // 不留余量时「刚放得下」的那一段仍会被 Text 自己的省略号切断，
+        // 于是又冒出「来源 · …」——多丢一段比断在分隔符后面强。
+        final available = constraints.maxWidth - timeWidth - AppSpace.sm - badgeSpace - _fitSlack;
         final label = _fitMeta(context, available, style);
         return Row(
           children: [
@@ -149,8 +161,9 @@ class ItemTile extends StatelessWidget {
             ),
             if (badge != null) ...[
               const SizedBox(width: AppSpace.sm),
-              SizedBox(
-                width: _badgeSlot,
+              // 下限是缩放后的槽宽，字号变大时徽标自然变宽而不是折行。
+              ConstrainedBox(
+                constraints: BoxConstraints(minWidth: slot),
                 child: Align(alignment: Alignment.centerLeft, child: _pill(badge)),
               ),
             ],
@@ -202,7 +215,9 @@ class ItemTile extends StatelessWidget {
           child: Icon(
             item.starred ? Icons.star : Icons.star_border,
             size: 24,
-            color: item.starred ? colors.accent : colors.ink300,
+            // 星标是本行唯一的操作按钮：ink300 在白底只有 1.47:1（深色 2.32:1），
+            // 达不到非文字控件 3:1 的下限；ink400 是 5.09 / 6.20，仍未收藏态但看得见。
+            color: item.starred ? colors.accent : colors.ink400,
           ),
         ),
       ),
@@ -227,10 +242,16 @@ class ItemTile extends StatelessWidget {
 
   Widget _pill(_BadgeSpec spec) {
     // padding 6/2 是组件内部度量（和 6px 状态点一样），不占间距刻度。
+    // 文字锁单行：字号放大时让徽标变宽，绝不折行把列表行顶高。
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(color: spec.background, borderRadius: AppRadius.smAll),
-      child: Text(spec.label, style: AppType.micro.copyWith(color: spec.foreground)),
+      child: Text(
+        spec.label,
+        maxLines: 1,
+        softWrap: false,
+        style: AppType.micro.copyWith(color: spec.foreground),
+      ),
     );
   }
 
