@@ -701,8 +701,12 @@ function persist(
    * 地板 7 天是硬的：itemDays/keptDays 都可配到 1 天，插入线跟着缩到 1 天的话，高频轮询
    * （V2EX 120s）里同一批帖子会反复进出，且窗口窄到覆盖不了一次抓取周期。min 之后仍取
    * max(…, 7)，保证任何配置下都有 7 天窗口。
+   *
+   * 配置只读一次再用：这是同一次判定里的一个下界，读两遍的话，两次读之间若有人 PATCH
+   * 保留策略，会拿到「itemDays 新值 + keptDays 旧值」这种现实中不存在的组合。
    */
-  const staleCutoffMs = Date.now() - Math.max(Math.min(getRetention().itemDays, getRetention().keptDays), 7) * 86_400_000;
+  const retention = getRetention();
+  const staleCutoffMs = Date.now() - Math.max(Math.min(retention.itemDays, retention.keptDays), 7) * 86_400_000;
   const srcHints = getSourceHints(sourceId);
   tx(() => {
     for (let index = 0; index < items.length; index += 1) {
