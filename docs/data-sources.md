@@ -495,7 +495,9 @@ SELECT source_id, hash, updated_at FROM source_seed_versions WHERE source_id = '
 
 紧接着再采一轮：窗口里仍在 7 天插入线以内的帖被重建（`inserted`），更老的记 `stale` —— 于是库稳定在 3/6/1，永远不会再涨。也就是说 **`items=1` 的真实含义是「这个节点最近 5 天只产出过 1 条」**，而不是「采集器坏了」。
 
-还有一个缝：插入线的判据是 `max(keptDays, 7)` 天，而清理按 `keptDays` 天 —— 生产上 `keptDays=5` 时存在 5~7 天的重叠带，这 2 天里的条目会被「删掉→重建→再删掉」循环一遍（`first_seen_at` 因此会被重置）。默认配置（60/180）没有这个缝；要不要收口属于保留策略的取舍，见 PR 说明。
+插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`），与上面两条清理计划对齐：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：默认 60/180 时插入线比删除线宽 120 天，落在这段里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗。地板 7 天保留：`itemDays/keptDays` 都可配到 1 天，窗口不跟着塌。
+
+代价要写清楚：**历史回填窗口随之变窄，且不可逆**。现在被判 `stale` 的老条目不会入库，之后再把 `itemDays` 调大也补不回来 —— 上游窗口（RSS 分页、V2EX 最新 10 条）早已滚过去，只能等源头重新出现。
 
 ## linuxdo 的 `published_at` 可信吗（2026-12-11 实测）
 
