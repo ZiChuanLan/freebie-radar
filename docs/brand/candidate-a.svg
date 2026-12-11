@@ -1,11 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
-  <title id="t">候选 A · R 字标</title>
+  <title id="t">候选 A · R 字标（第二版）</title>
   <!-- 概念：R 的碗就是雷达扫描弧，竖笔是靶心轴，腿是扫出去的那条射线。 -->
-  <!-- 128 网格 · 底座 #312E81 · 字形 #F6F7F9 · 最细笔画 12 · 字形外接框 x40 y27 48×74（安全区 78×78） · 碗镂空（字干右侧半圆盘）宽 11 -->
+  <!-- 128 网格 · 底座 #312E81 · 字形 #F6F7F9 · 字干 笔画 12 圆头，ink x37–49 y27–95 · 碗（填充）外沿最右 x86、碗带厚 8（字干侧）/ 9（右沿）· 镂空 x49→77，字干侧高 16、圆头收尾处最窄（竖直）10 · 腿 笔画 12 圆头，(53,65)→(85,95) · 字形外接框 x37 y27 54×74（安全区 78×78） -->
   <rect class="plate" x="0" y="0" width="128" height="128" rx="26" fill="#312E81"/>
-  <g class="mark stroke" fill="none" stroke="#F6F7F9" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M46 33V95"/>
-    <path d="M52 33A17 17 0 0 1 52 67"/>
-    <path d="M52 67 82 95"/>
+  <g class="mark fill" fill="#F6F7F9">
+    <path fill-rule="evenodd" d="M 49 33 C 67 33 86 37 86 49 C 86 61 67 65 49 65 Z M 49 41 C 61 41 67 42 72 44 A 5 5 0 0 1 72 54 C 67 56 61 57 49 57 Z"/>
+  </g>
+  <g class="mark stroke" fill="none" stroke="#F6F7F9" stroke-width="12" stroke-linecap="round">
+    <path d="M 43 33 V 89"/>
+    <path d="M 53 65 L 85 95"/>
   </g>
 </svg>
