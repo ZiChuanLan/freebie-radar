@@ -1,16 +1,31 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { Hono } from "hono";
 import type { HttpClient } from "../src/server/http.ts";
 import { after, before, test } from "node:test";
 
 process.env.DATABASE_PATH = ":memory:";
+// 与 blocked-store.test.ts 一致：本文件要挂 /api/runs，导入 routes.ts 会连带加载推送/调度模块
+process.env.NODE_ENV = "test";
+process.env.SITE_MODE = "selfhost";
+process.env.ADMIN_TOKEN = "";
+process.env.AI_BASE_URL = "";
+process.env.PUSH_CHANNEL = "none";
+process.env.ENABLE_SCHEDULER = "false";
 
-const { migrate, closeDb, all } = await import("../src/server/db.ts");
+const { migrate, closeDb, all, run } = await import("../src/server/db.ts");
+const { registerApi } = await import("../src/server/routes.ts");
+const { getRetention, saveRetention } = await import("../src/server/retention.ts");
 const { ensureSources, ingestItems, runSource } = await import("../src/server/collectors/index.ts");
 type RawItem = import("../src/server/collectors/types.ts").RawItem;
 
 before(() => {
   migrate();
+  // 把「插入线」拉满 10 年，让断言与真实时钟脱钩。
+  // 插入线是 max(getRetention().keptDays, 7) 天（collectors/index.ts 的 staleCutoffMs），
+  // fixture 是 2026-12-11 抓的真实响应（最老一条 2026-11-02）；用默认 keptDays=180 的话
+  // 2027-05-01 起这批帖子会集体变 stale，本文件的回放断言会「到点自爆」。
+  saveRetention({ keptDays: 3650 });
   ensureSources();
 });
 
@@ -114,7 +129,10 @@ test("v2ex 映射：published_at 取帖子 created（秒级），不是抓取时
 });
 
 test("drops.stale：published_at 早于保留线的条目直接丢，不写库", async () => {
-  const old = new Date(Date.now() - 400 * 86_400_000).toISOString();
+  // 早于插入线 30 天：插入线本身由 getRetention().keptDays 决定（本文件 before() 拉到 3650），
+  // 所以按当前值推导，不写死「400 天前」——否则 before() 一改这条又红。
+  const cutoffDays = Math.max(getRetention().keptDays, 7) + 30;
+  const old = new Date(Date.now() - cutoffDays * 86_400_000).toISOString();
   const before = all<{ n: number }>("SELECT COUNT(*) AS n FROM items WHERE title = '保留线以外的旧帖'")[0]!.n;
   const res = ingestItems("v2ex-deals", [
     item({ externalId: "stale-1", url: "https://www.v2ex.com/t/9", title: "保留线以外的旧帖", publishedAt: old }),
@@ -145,4 +163,37 @@ test("drops.invalid：清洗后空标题/空 URL 在 enrich 就被挡下", async
   assert.equal(res.inserted, 0);
   assert.equal(res.skipped, 1);
   assert.equal(res.drops.invalid, 1);
+});
+
+/**
+ * /api/runs 以前是 `SELECT * FROM runs`，drops 是一段 TEXT 原样往外发。
+ * 现在服务端读侧解析成对象，看板与 CI 不用再 parse；坏值/NULL 必须回落 null 而不是 500 ——
+ * 老库这一列是 NULL，谁手工改坏一行也不该让整个运行记录列表挂掉。
+ */
+test("/api/runs：drops 解析成对象，坏 JSON 与 NULL 回落 null 且接口不 500", async () => {
+  const app = new Hono();
+  registerApi(app);
+  const stamp = new Date().toISOString();
+  const insertRun = (drops: string | null): number => {
+    const info = run(
+      `INSERT INTO runs (source_id, started_at, finished_at, status, fetched, inserted, skipped, drops, duration_ms)
+       VALUES ('v2ex-free', ?, ?, 'ok', 10, 1, 9, ?, 12)`,
+      stamp,
+      stamp,
+      drops,
+    );
+    return Number(info.lastInsertRowid);
+  };
+
+  const okId = insertRun(JSON.stringify({ invalid: 0, existing: 9, stale: 0, unique: 0 }));
+  const badId = insertRun("{not json");
+  const nullId = insertRun(null);
+
+  const res = await app.request("/api/runs?limit=200");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { runs: Array<{ id: number; drops: unknown }> };
+  const dropsById = new Map(body.runs.map((r) => [r.id, r.drops]));
+  assert.deepEqual(dropsById.get(okId), { invalid: 0, existing: 9, stale: 0, unique: 0 });
+  assert.equal(dropsById.get(badId), null);
+  assert.equal(dropsById.get(nullId), null);
 });

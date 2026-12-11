@@ -1293,6 +1293,10 @@ function repairItemsDedupBucket(conn: DatabaseSync): void {
  * 而半成品库（user_version 已越过 v44 却没补列）由 structureRepairMigration 兜底调一次。
  */
 function repairRunsDropsColumn(conn: DatabaseSync): void {
+  // structureRepairMigration 的约定是「表没建全就什么都不做」：runs 缺失时
+  // PRAGMA table_info 会安静地返回空数组，接着 ALTER TABLE runs 就会撞 no such table，
+  // 把本来只是想自检的启动路径变成 crash loop。
+  if (!tableExists(conn, "runs")) return;
   if (tableColumns(conn, "runs").includes("drops")) return;
   conn.exec("ALTER TABLE runs ADD COLUMN drops TEXT");
 }

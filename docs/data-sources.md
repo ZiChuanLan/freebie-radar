@@ -482,7 +482,7 @@ SELECT source_id, hash, updated_at FROM source_seed_versions WHERE source_id = '
 - `stale`：`published_at` 早于插入线（见下），入库也活不过下一次清理
 - `unique`：`url_key` 撞唯一索引（同一条链接被别的行先占了）
 
-`GET /api/runs` 原样返回这一列，`[collect] …` 日志里也会打 `drops={…}`（全 0 时不打，避免噪声）。
+`GET /api/runs` 在**服务端把这一列解析成对象**返回（`drops: {"existing":10}`），NULL 或坏 JSON 回落 `null`、接口不报错；`[collect] …` 日志里也会打 `drops={…}`（全 0 时不打，避免噪声）。
 
 ### 3. 真正把条目删掉的是保留策略，不是采集
 
