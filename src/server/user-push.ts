@@ -131,28 +131,26 @@ export type UserPushPatch = Partial<PushSettings> & {
   copyFromGlobal?: boolean;
 };
 
-/** 顺序无关的集合比较：normalizeKinds 会去重但保留用户提交的顺序。 */
-function sameRuleSet(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((v) => b.includes(v));
-}
+/** 个人推送里「被全站规则整份覆盖」的五项筛选口径。 */
+export type PushRuleSet = Pick<PushSettings, "kinds" | "obtainModes" | "categories" | "instantScore" | "batchScore">;
 
 /**
- * 「此前没有自定义过个人规则」的显式判定：只看 `copyFromGlobal` 会覆盖的四项。
+ * 拷贝全站规则时实际被覆盖的五项（回执用，取自**落库后**的 settings，不用请求里的 raw）。
  *
- * 为什么不看 `updated_at`：保存一次设置（哪怕只改免打扰时段）都会刷新它，而这里要
- * 回答的是「用户有没有自己的筛选口径」，不是「用户有没有保存过」。
- * 单独导出是为了让这条判定可以被用例直接钉住，而不是藏在保存流程里。
+ * 不再判断「用户此前有没有自定义过」：显式带 `copyFromGlobal` 就是「用全站覆盖我的设置」
+ * 的同意 —— 一个 `instantScore = 80` 的老用户点「复制全站规则」必须真的变成全站值，
+ * 否则这个按钮对老用户等于假的。安全性来自「没有任何自动路径会带这个 flag」：
+ * `src/web`、`app/lib`、采集/调度/日报路径零调用点（证据见 docs/push.md 与本仓 PR 说明），
+ * 谁以后给自动路径加上它，就等于把「静默覆盖用户规则」带了回来。
  */
-export function hasCustomPushRules(settings: PushSettings): boolean {
-  const d = DEFAULT_SETTINGS;
-  return (
-    !sameRuleSet(settings.kinds, d.kinds) ||
-    !sameRuleSet(settings.obtainModes, d.obtainModes) ||
-    !sameRuleSet(settings.categories, d.categories) ||
-    settings.instantScore !== d.instantScore ||
-    settings.batchScore !== d.batchScore
-  );
+export function ruleSetOf(settings: PushSettings): PushRuleSet {
+  return {
+    kinds: settings.kinds,
+    obtainModes: settings.obtainModes,
+    categories: settings.categories,
+    instantScore: settings.instantScore,
+    batchScore: settings.batchScore,
+  };
 }
 
 /**
@@ -175,12 +173,23 @@ function withGlobalRules(cur: PushSettings): PushSettings {
   };
 }
 
+/** 保存结果 + 「本次请求是否真的从全站复制了规则」的回执：只给 HTTP 路由用。 */
+export type SaveUserPushResult = { config: UserPushConfig; adopted: boolean };
+
+/** 内部调用方只要配置；需要回执（`adopted`）走 `saveUserPushConfigWithReceipt`。 */
 export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPushConfig {
+  return saveUserPushConfigWithReceipt(userId, patch).config;
+}
+
+export function saveUserPushConfigWithReceipt(userId: number, patch: UserPushPatch): SaveUserPushResult {
   const cur = getUserPushConfig(userId);
   const now = new Date().toISOString();
-  // copyFromGlobal：只有「本次请求把通道切成 app」且「用户还没自定义过规则」时才生效。
-  // 已有自定义值整份不复制 —— 一个 minScore=80 的用户切 app 后仍是 80。
-  const adoptGlobal = patch.copyFromGlobal === true && patch.deliverVia === "app" && !hasCustomPushRules(cur.settings);
+  // copyFromGlobal：显式请求即「同意用全站覆盖我的设置」，只保留「必须在 app 通道」这个前提
+  // （本次请求切到 app，或该用户本来就是 app 通道）。
+  // 不再要求「此前没自定义过」：否则已有自定义规则的 app 用户点「复制全站规则」拿到的是假按钮。
+  // 自动路径不带这个 flag（全仓零调用点见 docs/push.md），所以不存在静默覆盖。
+  const adoptGlobal =
+    patch.copyFromGlobal === true && (patch.deliverVia === "app" || cur.settings.deliverVia === "app");
   // adoptGlobal 时这五项必须整份取自全站：客户端若同时提交了全量 settings，
   // `"x" in raw` 的老规则会让 raw 全胜，把「采纳全站规则」悄悄覆盖掉。
   const nextSettings = normalizeSettings(patch, adoptGlobal ? withGlobalRules(cur.settings) : cur.settings, adoptGlobal ? FORCED_FROM_GLOBAL : []);
@@ -258,7 +267,7 @@ export function saveUserPushConfig(userId: number, patch: UserPushPatch): UserPu
   );
   // 全局群推的广播对象按「是否有 enabled 个人配置」筛选，保存后立即失效缓存
   invalidatePersonalPushUserCache();
-  return getUserPushConfig(userId);
+  return { config: getUserPushConfig(userId), adopted: adoptGlobal };
 }
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {

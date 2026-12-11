@@ -7,8 +7,9 @@ import { after, before, beforeEach, test } from "node:test";
  * 钉住四件事：
  *   1. 只配 app 的用户确实收到「按自己规则」筛出来的条目，且同一条不会被全站广播再推一遍；
  *   2. `enabled: true` 不再要求 Bot Token / Chat ID；
- *   3. `copyFromGlobal` 只在「本次请求把通道切成 app + 此前没自定义过筛选口径」时生效，
- *      已有的自定义阈值不被全站值覆盖；
+ *   3. `copyFromGlobal` 只要求「在 app 通道」（本次请求切到 app，或该用户本来就在 app）：
+ *      显式请求即同意覆盖，老用户的自定义值也会被全站值替换；非 app 通道一律不复制，
+ *      并如实回执 `adopted` / `rules`；
  *   4. 离线（0 连接）的 app 用户在派发阶段就被跳过：不落 deliveries、不动 consecutive_fails。
  */
 
@@ -20,7 +21,9 @@ process.env.ENABLE_SCHEDULER = "false";
 
 const { migrate, run, get, all, closeDb } = await import("../src/server/db.ts");
 const { DEFAULT_SETTINGS, normalizeSettings, savePushSettings, getPushSettings } = await import("../src/server/push.ts");
-const { dispatchUserPush, getUserPushConfig, hasCustomPushRules, saveUserPushConfig } = await import("../src/server/user-push.ts");
+const { dispatchUserPush, getUserPushConfig, ruleSetOf, saveUserPushConfig, saveUserPushConfigWithReceipt } = await import(
+  "../src/server/user-push.ts"
+);
 const { broadcastGlobalPush, pushSocketConnectionCount, registerPushConnection, resetPushWsForTests, toPushItemPayload } =
   await import("../src/server/push-ws.ts");
 
@@ -233,15 +236,15 @@ test("saveUserPushConfig：无 Bot Token / Chat ID 时 deliverVia=app 也能开�
   assert.doesNotThrow(() => saveUserPushConfig(userId, { enabled: true }));
 });
 
-test("copyFromGlobal：同一次请求切到 app 且此前没自定义过时，四项筛选口径取自全站规则", () => {
+test("copyFromGlobal：同一次请求切到 app 且此前没自定义过时，五项筛选口径取自全站规则", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo", "free"], categories: ["ai"], instantScore: 88, batchScore: 66 });
   const global = getPushSettings();
 
   const userId = seedUser();
-  assert.equal(hasCustomPushRules(DEFAULT_SETTINGS), false, "出厂设置必须被判为「没自定义过」");
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { deliverVia: "app", enabled: true, copyFromGlobal: true });
 
-  const cfg = saveUserPushConfig(userId, { deliverVia: "app", enabled: true, copyFromGlobal: true });
-
+  assert.equal(adopted, true, "复制动作发生即 adopted=true（不看值有没有变）");
+  assert.deepEqual(ruleSetOf(cfg.settings), ruleSetOf(global), "回执里的五项必须与全站一致");
   assert.deepEqual(cfg.settings.kinds, global.kinds);
   assert.deepEqual(cfg.settings.obtainModes, global.obtainModes);
   assert.deepEqual(cfg.settings.categories, global.categories);
@@ -255,37 +258,68 @@ test("copyFromGlobal：同一次请求切到 app 且此前没自定义过时，�
   assert.equal("copyFromGlobal" in (JSON.parse(row!.settings) as Record<string, unknown>), false);
 });
 
-test("copyFromGlobal：minScore=80 的用户切到 app 通道后仍是 80，不被全站值覆盖", () => {
+test("copyFromGlobal：app 通道 + 已有自定义阈值的老用户显式复制 → 五项被全站覆盖", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo"], categories: ["ai"], instantScore: 88, batchScore: 66 });
+  const global = getPushSettings();
 
   const userId = seedUser();
-  saveUserPushConfig(userId, { instantScore: 80, batchScore: 60, enabled: false });
-  assert.equal(hasCustomPushRules(getUserPushConfig(userId).settings), true, "改过阈值就是自定义过");
+  saveUserPushConfig(userId, { ...APP_BASE, instantScore: 80, batchScore: 60 });
+  assert.equal(getUserPushConfig(userId).settings.instantScore, 80, "先造一个「已自定义」的老用户");
 
-  const cfg = saveUserPushConfig(userId, { deliverVia: "app", enabled: true, copyFromGlobal: true });
+  // 本次改动的新行为：显式请求即同意覆盖，不再被「此前自定义过」挡掉
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { deliverVia: "app", copyFromGlobal: true });
 
-  assert.equal(cfg.settings.instantScore, 80, "已有的 minScore 不得被全站值覆盖");
-  assert.equal(cfg.settings.batchScore, 60);
-  // 既然判为「已自定义」，其余三项也不该被换成全站口径
-  assert.deepEqual(cfg.settings.kinds, DEFAULT_SETTINGS.kinds);
-  assert.deepEqual(cfg.settings.obtainModes, DEFAULT_SETTINGS.obtainModes);
-  assert.deepEqual(cfg.settings.categories, DEFAULT_SETTINGS.categories);
+  assert.equal(adopted, true);
+  assert.equal(cfg.settings.instantScore, global.instantScore, "老用户的 80 必须真的被全站值替换");
+  assert.equal(cfg.settings.batchScore, global.batchScore);
+  assert.deepEqual(cfg.settings.kinds, global.kinds);
+  assert.deepEqual(cfg.settings.obtainModes, global.obtainModes);
+  assert.deepEqual(cfg.settings.categories, global.categories);
+  assert.equal(cfg.settings.deliverVia, "app");
+  assert.equal(cfg.enabled, true, "复制不改开关状态");
 });
 
 test("copyFromGlobal：没有同时把通道切成 app 时不生效", () => {
   savePushSettings({ kinds: ["deal"], obtainModes: ["promo"], categories: ["ai"], instantScore: 88, batchScore: 66 });
 
   const userId = seedUser();
-  const cfg = saveUserPushConfig(userId, {
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, {
     deliverVia: "webhook",
     webhookUrl: "https://example.com/hook",
     enabled: true,
     copyFromGlobal: true,
   });
 
+  assert.equal(adopted, false, "非 app 通道不许报「已复制」");
   assert.equal(cfg.settings.deliverVia, "webhook");
   assert.deepEqual(cfg.settings.kinds, DEFAULT_SETTINGS.kinds, "不是切到 app 的请求，copyFromGlobal 应被忽略");
   assert.equal(cfg.settings.instantScore, DEFAULT_SETTINGS.instantScore);
+});
+
+test("copyFromGlobal：已经在 telegram 通道的老用户显式点复制 → 五项原样不动", () => {
+  savePushSettings({ kinds: ["deal"], obtainModes: ["promo"], categories: ["ai"], instantScore: 88, batchScore: 66 });
+
+  const userId = seedUser();
+  saveUserPushConfig(userId, {
+    deliverVia: "telegram",
+    botToken: "123456789:AAAAAAAAAAAAAAAAAAAAAAAA",
+    chatId: "chat-old-user",
+    enabled: true,
+    kinds: ["freebie"],
+    instantScore: 55,
+    batchScore: 45,
+  });
+
+  // 本次请求没带 deliverVia，且当前通道也不是 app：前提「必须在 app 通道」仍然生效
+  const { config: cfg, adopted } = saveUserPushConfigWithReceipt(userId, { copyFromGlobal: true });
+
+  assert.equal(adopted, false);
+  assert.equal(cfg.settings.deliverVia, "telegram", "复制全站规则不能顺手把通道换成 app");
+  assert.equal(cfg.settings.instantScore, 55, "telegram 老用户的阈值不能被全站值改掉");
+  assert.equal(cfg.settings.batchScore, 45);
+  assert.deepEqual(cfg.settings.kinds, ["freebie"]);
+  assert.deepEqual(cfg.settings.obtainModes, DEFAULT_SETTINGS.obtainModes);
+  assert.deepEqual(cfg.settings.categories, DEFAULT_SETTINGS.categories);
 });
 
 test("离线削峰：0 连接的 app 用户不产生 deliveries，也不动 consecutive_fails", async () => {

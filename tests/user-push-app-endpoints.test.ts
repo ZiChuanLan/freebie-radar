@@ -21,7 +21,7 @@ const { Hono } = await import("hono");
 const db = await import("../src/server/db.ts");
 const pushWs = await import("../src/server/push-ws.ts");
 const { registerApi } = await import("../src/server/routes.ts");
-const { getUserPushConfig, saveUserPushConfig } = await import("../src/server/user-push.ts");
+const { getUserPushConfig, ruleSetOf, saveUserPushConfig } = await import("../src/server/user-push.ts");
 const { getPushSettings, savePushSettings } = await import("../src/server/push.ts");
 
 const app = new Hono();
@@ -164,6 +164,36 @@ test("必修2：不传 copyFromGlobal 时仍是 raw 优先（老行为不变）"
   assert.deepEqual(cfg.settings.categories, []);
   assert.equal(cfg.settings.instantScore, 70);
   assert.equal(cfg.settings.batchScore, 60);
+});
+
+test("必修2：PATCH /api/me/push 回执带 adopted 与复制后的五项 rules", async () => {
+  savePushSettings({ kinds: ["deal"], obtainModes: ["promo", "free"], categories: ["ai"], instantScore: 88, batchScore: 66 });
+  const global = getPushSettings();
+
+  // 已经是 app 通道、且改过阈值的老用户：显式「复制全站规则」必须真的覆盖并回执
+  const { id, cookie } = createUser();
+  saveUserPushConfig(id, { deliverVia: "app", enabled: true, instantScore: 80, batchScore: 60 });
+
+  const res = await patchPush(cookie, { copyFromGlobal: true, deliverVia: "app" });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.adopted, true, "动作发生就必须回 adopted=true");
+  assert.deepEqual(res.body.rules, ruleSetOf(global), "rules 必须是落库后的五项实际值");
+  const settings = res.body.settings as { instantScore: number; batchScore: number };
+  assert.equal(settings.instantScore, 88, "回执与 settings 必须一致（都是覆盖后的值）");
+
+  // 非 app 通道（已是 telegram 的老用户）带同一个 flag：不覆盖，也不谎报 adopted
+  const second = createUser();
+  saveUserPushConfig(second.id, {
+    deliverVia: "telegram",
+    botToken: "123456789:AAAAAAAAAAAAAAAAAAAAAAAA",
+    chatId: "chat-receipt",
+    enabled: true,
+    instantScore: 41,
+  });
+  const response = await patchPush(second.cookie, { copyFromGlobal: true });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.adopted, false, "没复制就不能报 adopted=true");
+  assert.equal((response.body.rules as { instantScore: number }).instantScore, 41);
 });
 
 test("必修2：batchScore ≤ instantScore 的夹紧仍生效", () => {
