@@ -317,40 +317,62 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
       width: double.infinity,
       padding: const EdgeInsets.all(AppSpace.lg),
       decoration: BoxDecoration(color: colors.canvas, borderRadius: AppRadius.lgAll),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = cells.length > 3 ? 3 : cells.length;
-          final gap = AppSpace.xl.toDouble();
-          final cellWidth = (constraints.maxWidth - gap * (columns - 1)) / columns;
-          return Wrap(
-            spacing: gap,
-            runSpacing: AppSpace.lg,
-            children: [
-              for (final cell in cells)
-                SizedBox(
-                  width: cellWidth,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(cell.$1, style: AppType.micro.copyWith(color: colors.ink400)),
-                      const SizedBox(height: 2),
-                      Text(
-                        cell.$2,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppType.rowLabel.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: colors.ink950,
-                          fontFeatures: AppType.tabular,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
+      // 3 格以上等分（横平竖直好扫），只剩 2 格时按内容宽度排：
+      // 两格各占半屏会在中间留一大块空洞，看着像没加载完。
+      child: cells.length >= 3 ? _factGrid(colors, cells) : _factFlow(colors, cells),
+    );
+  }
+
+  /// 等分三列，超过 3 格换行。
+  Widget _factGrid(AppColors colors, List<(String, String)> cells) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final gap = AppSpace.xl.toDouble();
+        final cellWidth = (constraints.maxWidth - gap * 2) / 3;
+        return Wrap(
+          spacing: gap,
+          runSpacing: AppSpace.lg,
+          children: [
+            for (final cell in cells) SizedBox(width: cellWidth, child: _factCell(colors, cell)),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 少于 3 格：每格按内容宽度排，最小 96 宽，列间距 24。
+  Widget _factFlow(AppColors colors, List<(String, String)> cells) {
+    return Wrap(
+      spacing: AppSpace.xl,
+      runSpacing: AppSpace.md,
+      children: [
+        for (final cell in cells)
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 96),
+            child: _factCell(colors, cell),
+          ),
+      ],
+    );
+  }
+
+  Widget _factCell(AppColors colors, (String, String) cell) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(cell.$1, style: AppType.micro.copyWith(color: colors.ink400)),
+        const SizedBox(height: 2),
+        Text(
+          cell.$2,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppType.rowLabel.copyWith(
+            fontWeight: FontWeight.w600,
+            color: colors.ink950,
+            fontFeatures: AppType.tabular,
+          ),
+        ),
+      ],
     );
   }
 
