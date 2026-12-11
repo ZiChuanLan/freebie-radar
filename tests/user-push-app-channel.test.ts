@@ -21,9 +21,8 @@ process.env.ENABLE_SCHEDULER = "false";
 const { migrate, run, get, all, closeDb } = await import("../src/server/db.ts");
 const { DEFAULT_SETTINGS, normalizeSettings, savePushSettings, getPushSettings } = await import("../src/server/push.ts");
 const { dispatchUserPush, getUserPushConfig, hasCustomPushRules, saveUserPushConfig } = await import("../src/server/user-push.ts");
-const { broadcastGlobalPush, pushSocketConnectionCount, registerPushConnection, resetPushWsForTests } = await import(
-  "../src/server/push-ws.ts"
-);
+const { broadcastGlobalPush, pushSocketConnectionCount, registerPushConnection, resetPushWsForTests, toPushItemPayload } =
+  await import("../src/server/push-ws.ts");
 
 /** app 用户不该有任何出站请求：这里的 stub 只负责在出现时把 URL 记下来。 */
 const outbox: string[] = [];
@@ -197,7 +196,7 @@ test("端到端：只配 app 的用户按自己规则收到命中项，同一批
   assert.equal(outbox.length, 0, "app 通道不外发，不应出现任何 HTTP 请求");
 
   // 1) 同一批条目走全站广播：A 有 enabled=1 的个人配置，必须被排除
-  const deliveredSame = broadcastGlobalPush(fresh.map((item) => ({ id: item.id, title: item.title, url: item.url })));
+  const deliveredSame = broadcastGlobalPush(fresh.map(toPushItemPayload));
   assert.equal(deliveredSame, fresh.length, "全站广播只应命中那个没有个人配置的在线用户");
   assert.equal(itemMessages(first).length, 2, "个人推送过的那批条目不能再经全站广播重复到达 A");
   assert.equal(itemMessages(second).length, 2);
@@ -205,7 +204,7 @@ test("端到端：只配 app 的用户按自己规则收到命中项，同一批
 
   // 2) 换一批 A 从没收到过的条目：仍然只到 B —— 说明排除靠的是「有 enabled 个人配置」，不是去重记忆
   const globalOnly = [seedItem({ title: "全站广播專用條目一", kind: "deal", score: 99 })].map((id) => freshOf(id));
-  const deliveredOther = broadcastGlobalPush(globalOnly.map((item) => ({ id: item.id, title: item.title, url: item.url })));
+  const deliveredOther = broadcastGlobalPush(globalOnly.map(toPushItemPayload));
   assert.equal(deliveredOther, 1, "只有 1 条无个人配置的连接应该收到");
   assert.equal(itemMessages(first).length, 2, "有个人配置的 app 用户不该收到全站广播");
   assert.equal(itemMessages(plain).length, fresh.length + 1);
