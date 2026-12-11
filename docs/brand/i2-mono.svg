@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">i2-mono · Android 13 monochrome（glyph-only，无底板）</title>
+  <!-- 单色版：只有字形不透明、无底板、透明底；系统用主题色填不透明部分，镂空/负形处透出壁纸 -->
+  <!-- 笔画 16 · 主体外接框 x38 y26 52×76 · 颜色固定 #000（alpha 形状，实际着色由系统 tint） -->
+  <g fill="#000000">
+    <rect x="38" y="26" width="16" height="76"/><rect x="38" y="26" width="52" height="16"/><rect x="38" y="60" width="40" height="16"/>
+  </g>
+</svg>

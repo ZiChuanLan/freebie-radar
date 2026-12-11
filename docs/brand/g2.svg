@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">g2 · Google 简洁风：白底圆角方 + 加粗到 16 的单个 F。</title>
+  <!-- 借法：借 Google 自家「单字母 + 粗笔画 + 大留白」的做法，一个字占满视觉中心。 -->
+  <!-- 笔画 16 · 主体外接框 x38 y26 52×76 · A 组：白底 + 1.5 #E6E8EC 描边（不用渐变、不用阴影） -->
+  <rect class="plate" x="0.75" y="0.75" width="126.5" height="126.5" rx="25.25" fill="#FFFFFF" stroke="#E6E8EC" stroke-width="1.5"/>
+  <g fill="#312E81">
+    <rect x="38" y="26" width="16" height="76"/><rect x="38" y="26" width="52" height="16"/><rect x="38" y="60" width="40" height="16"/>
+  </g>
+</svg>

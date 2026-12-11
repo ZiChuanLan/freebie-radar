@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">g1 · Google 简洁风：白底圆角方 + 纯色靛蓝几何字标，靠 1.5 的浅灰描边在白纸上立边界。</title>
+  <!-- 借法：借 Material 那套「白底 + 单色精确几何」：不做渐变不做阴影，形状自己成立。 -->
+  <!-- 笔画 13（geo-1 原样） · 主体外接框 x26 y32 74×64 · A 组：白底 + 1.5 #E6E8EC 描边（不用渐变、不用阴影） -->
+  <rect class="plate" x="0.75" y="0.75" width="126.5" height="126.5" rx="25.25" fill="#FFFFFF" stroke="#E6E8EC" stroke-width="1.5"/>
+  <g fill="#312E81">
+    <rect x="26" y="32" width="13" height="64"/><rect x="26" y="32" width="32" height="13"/><rect x="26" y="64" width="26" height="13"/>
+    <rect x="62" y="32" width="13" height="64"/><rect x="62" y="32" width="38" height="13"/><rect x="87" y="32" width="13" height="38"/><rect x="75" y="57" width="25" height="13"/>
+    <path d="M 75 70 L 88 70 L 100 96 L 87 96 Z"/>
+  </g>
+</svg>
