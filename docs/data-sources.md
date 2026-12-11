@@ -507,7 +507,14 @@ SELECT source_id, hash, updated_at FROM source_seed_versions WHERE source_id = '
 
 插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`），与上面两条清理计划对齐：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：7/30 下插入线是 30 天、删除线只有 7 天，落在这 23 天里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗；默认 60/180 时这条缝宽 120 天。
 
-对齐有前提：**`min(itemDays, keptDays) ≥ 7` 时插入线才真正等于删除线**。把 `itemDays` 调回 <7（例如生产改前的 1/5），插入线仍被 7 天地板托着，于是「插入线以内、却比 `itemDays` 老」的 1~7 天这一段照样 churn —— 这是地板的代价，不是回归。`tests/ingest-stale-line.test.ts` 把两种情形都钉住：A 组（7/30）断言不 churn，B 组（1/5）记录 1~7 天确实 churn。
+对齐是条件式，不是「两边严格相等」（插入线与清理读的是同一列 `COALESCE(published_at, first_seen_at)`）：
+
+- **`min(itemDays, keptDays) ≥ 7`**：插入线 = `min(itemDays, keptDays)`。本例 7/30（`itemDays ≤ keptDays`）下它正好等于非 `ai_keep` 的删除线 `itemDays`=7 —— 入库的条目活得过下一次清理，对齐成立。
+- **`min(itemDays, keptDays) < 7`**：地板接管，插入线 = 7 > `itemDays`，`[itemDays, 7)` 这一段仍会 churn —— 生产改前的 1/5 就是这样：3 天前的条目采集插进来、清理按 1 天删掉、下一轮采集又插回来。
+
+也别读成「两条删除线一样长」：`ai_keep=1` 的条目本来就按 `keptDays` 活，能进 7~30 天那一段 —— **这是保留语义，不是 bug**。插入线只保证「入库的条目至少活得到下一次清理」，不要求两条删除线等宽。
+
+`tests/ingest-stale-line.test.ts` 用行为反推插入线天数（不照抄表达式）来断言这两条关系：7/30 下 `插入线 ≥ itemDays`，1/5 下 `插入线 > itemDays`；1/5 的 churn 是用例里显式记录的现状（不是期望行为，断言照常通过）。
 
 代价要写清楚：**历史回填窗口随之变窄，且不可逆**。7/30 下插入线从 30 天收到 7 天，现在被判 `stale` 的老条目不会入库；之后再调大 `itemDays`，**丢的只是超出上游窗口的那部分** —— RSS/HTML 源里仍在窗口内的条目会随下一轮采集自己回来，而 V2EX 只有最新 10 条窗口，滚出去的丢了就是丢了。
 

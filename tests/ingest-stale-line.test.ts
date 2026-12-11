@@ -11,7 +11,7 @@ process.env.PUSH_CHANNEL = "none";
 process.env.ENABLE_SCHEDULER = "false";
 
 const { migrate, closeDb, get } = await import("../src/server/db.ts");
-const { DEFAULT_RETENTION, saveRetention, runCleanup } = await import("../src/server/retention.ts");
+const { DEFAULT_RETENTION, getRetention, saveRetention, runCleanup } = await import("../src/server/retention.ts");
 const { ensureSources, ingestItems } = await import("../src/server/collectors/index.ts");
 type RawItem = import("../src/server/collectors/types.ts").RawItem;
 
@@ -82,6 +82,29 @@ function readRow(externalId: string) {
   );
 }
 
+/** 每次反推换个前缀：探针条目一旦入库，下一轮同样 id 会先走 existing，反推就永远等不到 stale */
+let probeSeq = 0;
+
+/**
+ * 从行为反推插入线天数，**不抄表达式**：age = d 天 + 30 分钟时，`stale` 成立的最小 d 就是插入线天数
+ * （30 分钟足够把「第 d 天整点」和边界分开，又不会跨到 d+1）。
+ */
+function insertionLineDays(): number {
+  const run = (probeSeq += 1);
+  for (let d = 1; d <= 40; d += 1) {
+    const res = ingestItems("v2ex-deals", [
+      item({
+        externalId: `probe-line-${run}-${d}`,
+        url: `https://www.v2ex.com/t/probe-line-${run}-${d}`,
+        title: `插入线探针 run${run} 第 ${d} 天`,
+        publishedAt: new Date(Date.now() - d * 86_400_000 - 1_800_000).toISOString(),
+      }),
+    ]);
+    if (res.drops.stale === 1) return d;
+  }
+  throw new Error("40 天内没有探到插入线边界");
+}
+
 /**
  * churn 不变量（A：7/30）：插入线以内的条目不该被「清理删掉 → 下一轮又插回来」。
  *
@@ -90,6 +113,10 @@ function readRow(externalId: string) {
  */
 test("churn 不变量 A（7/30）：插入线以内的条目清理后仍在，再采集走 existing 且 first_seen_at 不变", () => {
   saveRetention({ itemDays: 7, keptDays: 30 });
+  const ret = getRetention();
+  // 关系断言（比单点行为更抗重构）：7/30 下插入线 >= itemDays=7，非 ai_keep 的删除线同样是 7 天
+  const line = insertionLineDays();
+  assert.ok(line >= ret.itemDays, `${ret.itemDays}/${ret.keptDays}：插入线 ${line} 天应 >= itemDays ${ret.itemDays}`);
   const raw = item({
     externalId: "churn-a",
     url: "https://www.v2ex.com/t/churn-a",
@@ -123,11 +150,19 @@ test("churn 不变量 A（7/30）：插入线以内的条目清理后仍在，�
  * 采集又插回来」，first_seen_at 反复重置、AI 分类重复消耗。这就是 7 天地板的代价，也是 docs
  * 里「对齐前提 min(itemDays,keptDays) ≥ 7」那段的证据。
  *
- * 方向刻意与 A 相反：它不证明「一切正常」，只钉住「配置压太紧就会 churn」这个事实。要消灭它
- * 只能把 itemDays 抬到 ≥ 7（或改地板），届时这条用例应当跟着反过来写，而不是删掉或改成 A 的孪生。
+ * 它与 A 记的是两个方向的**现有事实**，两条都正常通过 —— CI 里不放故意红的用例，否则以后分不清
+ * 「已知坏配置」和「真回归」。要消灭这段 churn 只能把 itemDays 抬到 ≥ 7（或改地板），届时这条
+ * 用例应当跟着反过来写，而不是删掉或改成 A 的孪生。
  */
 test("churn 现状 B（1/5）：插入线以内、比 itemDays 老的条目被清理删除后又插回来，first_seen_at 被重置", async () => {
   saveRetention({ itemDays: 1, keptDays: 5 });
+  const ret = getRetention();
+  // 关系断言：1/5 下地板接管，插入线 7 天 > itemDays=1 —— [itemDays, 7) 这一段正是 churn 区
+  const line = insertionLineDays();
+  assert.ok(
+    line > ret.itemDays,
+    `${ret.itemDays}/${ret.keptDays}：插入线 ${line} 天应 > itemDays ${ret.itemDays}（[${ret.itemDays}, 7) 会 churn）`,
+  );
   const raw = item({
     externalId: "churn-b",
     url: "https://www.v2ex.com/t/churn-b",
