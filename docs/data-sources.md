@@ -486,18 +486,22 @@ SELECT source_id, hash, updated_at FROM source_seed_versions WHERE source_id = '
 
 ### 3. 真正把条目删掉的是保留策略，不是采集
 
-生产库的 `settings.retention = {"itemDays":1,"keptDays":5,…}`（`src/server/retention.ts` 的两条计划：非福利按 `itemDays`、`ai_keep=1` 的按 `keptDays`，物理删除）。把线上真实的 30 条 V2EX 条目灌进隔离库、按这组参数跑一次 `runCleanup()`，结果正好落到线上的 3/6/1：
+生产库现在的 `settings.retention = {"itemDays":7,"keptDays":30,…}`（2026-12-11 由运维在生产 PATCH，改前为 1/5）。`src/server/retention.ts` 的两条计划：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，物理删除。
+
+下面那次 3/6/1 复现用的是**改前的 1/5**（当时线上的真实参数），不是现状：把线上真实的 30 条 V2EX 条目灌进隔离库、按 1/5 跑一次 `runCleanup()`，结果正好落到当时的 3/6/1：
 
 ```
 清理前： cloud=10 deals=10 free=10
-清理后： cloud=3  deals=6  free=1      ← 与 /api/sources 的 items 完全一致
+清理后： cloud=3  deals=6  free=1      ← 与当时 /api/sources 的 items 完全一致
 ```
 
-紧接着再采一轮：窗口里仍在 7 天插入线以内的帖被重建（`inserted`），更老的记 `stale` —— 于是库稳定在 3/6/1，永远不会再涨。也就是说 **`items=1` 的真实含义是「这个节点最近 5 天只产出过 1 条」**，而不是「采集器坏了」。
+紧接着再采一轮：窗口里仍在 7 天插入线以内的帖被重建（`inserted`），更老的记 `stale` —— 于是在 1/5 下库稳定在 3/6/1，永远不会再涨。也就是说 **`items=1` 的真实含义是「这个节点最近 5 天只产出过 1 条」**，而不是「采集器坏了」。
 
-插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`），与上面两条清理计划对齐：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：默认 60/180 时插入线比删除线宽 120 天，落在这段里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗。地板 7 天保留：`itemDays/keptDays` 都可配到 1 天，窗口不跟着塌。
+插入线的判据是 `max(min(itemDays, keptDays), 7)` 天（`src/server/collectors/index.ts` 的 `staleCutoffMs`），与上面两条清理计划对齐：非福利按 `itemDays` 删、`ai_keep=1` 的按 `keptDays` 删，一条条目活多久取决于它落在哪一侧，所以取两侧的下界。旧写法只看 `keptDays`：7/30 下插入线是 30 天、删除线只有 7 天，落在这 23 天里的条目每轮都被「清理删掉 → 采集重建」，`first_seen_at` 反复重置、AI 分类重复消耗；默认 60/180 时这条缝宽 120 天。
 
-代价要写清楚：**历史回填窗口随之变窄，且不可逆**。现在被判 `stale` 的老条目不会入库，之后再把 `itemDays` 调大也补不回来 —— 上游窗口（RSS 分页、V2EX 最新 10 条）早已滚过去，只能等源头重新出现。
+对齐有前提：**`min(itemDays, keptDays) ≥ 7` 时插入线才真正等于删除线**。把 `itemDays` 调回 <7（例如生产改前的 1/5），插入线仍被 7 天地板托着，于是「插入线以内、却比 `itemDays` 老」的 1~7 天这一段照样 churn —— 这是地板的代价，不是回归。`tests/ingest-stale-line.test.ts` 把两种情形都钉住：A 组（7/30）断言不 churn，B 组（1/5）记录 1~7 天确实 churn。
+
+代价要写清楚：**历史回填窗口随之变窄，且不可逆**。7/30 下插入线从 30 天收到 7 天，现在被判 `stale` 的老条目不会入库；之后再调大 `itemDays`，**丢的只是超出上游窗口的那部分** —— RSS/HTML 源里仍在窗口内的条目会随下一轮采集自己回来，而 V2EX 只有最新 10 条窗口，滚出去的丢了就是丢了。
 
 ## linuxdo 的 `published_at` 可信吗（2026-12-11 实测）
 
