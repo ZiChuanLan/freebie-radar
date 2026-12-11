@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="brand-a-title">
-  <title id="brand-a-title">候选 A · 字形：R 字标 + 扫描弧</title>
-  <!-- 概念：R 的圆碗就是雷达的扫描弧，那一竖是靶心轴，腿是扫出去的那条射线——一个字写完雷达在做什么。 -->
-  <!-- 128 网格 · 底色 #312E81 · 字形 #F6F7F9 · 最小笔画 13 · 字形外接框 x40.5 y26.5 47×75（安全区 78×78） -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="t">
+  <title id="t">候选 A · R 字标</title>
+  <!-- 概念：R 的碗就是雷达扫描弧，竖笔是靶心轴，腿是扫出去的那条射线。 -->
+  <!-- 128 网格 · 底座 #312E81 · 字形 #F6F7F9 · 最细笔画 12 · 字形外接框 x40 y27 48×74（安全区 78×78） · 碗镂空（字干右侧半圆盘）宽 11 -->
   <rect class="plate" x="0" y="0" width="128" height="128" rx="26" fill="#312E81"/>
-  <g class="mark stroke" fill="none" stroke="#F6F7F9" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M47 33V95"/>
-    <path d="M47 33a18.5 18.5 0 0 1 0 37"/>
-    <path d="M47 66 81 95"/>
+  <g class="mark stroke" fill="none" stroke="#F6F7F9" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M46 33V95"/>
+    <path d="M52 33A17 17 0 0 1 52 67"/>
+    <path d="M52 67 82 95"/>
   </g>
 </svg>
