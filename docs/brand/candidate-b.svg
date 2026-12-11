@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="brand-b-title">
+  <title id="brand-b-title">候选 B · 几何弧：两道同心弧 + 中心点</title>
+  <!-- 概念：一个点向外发出两道同心弧，除了「信号从这里出去」不再画任何东西。 -->
+  <!-- 128 网格 · 底色 #312E81 · 字形 #F6F7F9 · 最小笔画 11 · 字形外接框 x34 y34 60×60（安全区 78×78） -->
+  <rect class="plate" x="0" y="0" width="128" height="128" rx="26" fill="#312E81"/>
+  <g class="mark stroke" fill="none" stroke="#F6F7F9" stroke-width="11" stroke-linecap="round">
+    <path d="M42.5 62.5a23 23 0 0 1 23 23"/>
+    <path d="M42.5 39.5a46 46 0 0 1 46 46"/>
+  </g>
+  <circle class="mark fill" cx="42.5" cy="85.5" r="8.5" fill="#F6F7F9"/>
+</svg>

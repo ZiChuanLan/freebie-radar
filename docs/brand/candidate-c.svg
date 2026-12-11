@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="brand-c-title">
+  <title id="brand-c-title">候选 C · 聚合带：一条从宽到窄的斜向色带</title>
+  <!-- 概念：左下宽口（42）收成右上窄口（14）的一道 45° 斜带，多路来源在这个收口里汇成一条。 -->
+  <!-- 128 网格 · 底色 #312E81 · 色带 #F6F7F9 · 最窄处 14 · 色带外接框 x25 y25 78×78（安全区 78×78） -->
+  <rect class="plate" x="0" y="0" width="128" height="128" rx="26" fill="#312E81"/>
+  <path class="mark fill" fill="#F6F7F9" d="M56.31 97.15Q58.43 99.27 60.09 96.77L96.92 41.53Q98.03 39.87 96.62 38.46L89.54 31.38Q88.13 29.97 86.47 31.08L31.23 67.91Q28.73 69.57 30.85 71.69Z"/>
+</svg>
