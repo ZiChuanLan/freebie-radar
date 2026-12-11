@@ -1,0 +1,157 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:radar/api.dart';
+import 'package:radar/app_state.dart';
+import 'package:radar/push_notifications.dart';
+import 'package:radar/push_socket.dart';
+import 'package:radar/storage.dart';
+
+import 'support/fake_api.dart';
+
+/// 「新条目提醒」的 App 侧闭环：登录 + 开关 → 后台服务与长连接起停；
+/// 收到 item 帧 → 通知带对 id；点通知 → 条目 id；常驻通知「关闭提醒」→ 开关关掉。
+///
+/// 假连接只实现 [PushSocket] 的收发，服务端一侧由 `tests/push-ws.test.ts` 覆盖。
+
+class FakeSocket implements PushSocket {
+  final StreamController<String> _frames = StreamController<String>.broadcast();
+  final Completer<void> _closed = Completer<void>();
+
+  @override
+  Stream<String> get frames => _frames.stream;
+
+  @override
+  Future<void> get closed => _closed.future;
+
+  @override
+  void send(String data) {}
+
+  @override
+  Future<void> close() async {
+    if (!_closed.isCompleted) _closed.complete();
+    if (!_frames.isClosed) await _frames.close();
+  }
+
+  Future<void> emit(String frame) async {
+    _frames.add(frame);
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+Future<void> waitUntil(bool Function() predicate, {Duration timeout = const Duration(seconds: 2)}) async {
+  final started = DateTime.now();
+  while (!predicate()) {
+    if (DateTime.now().difference(started) > timeout) {
+      throw StateError('等待条件超时（${timeout.inMilliseconds}ms）');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+void main() {
+  test('登录后开提醒：起服务 + 连上；收到 item 发通知且带对 id；点通知回传 id', () async {
+    final api = FakeRadarApi();
+    final host = NoopPushNotificationHost();
+    final sockets = <FakeSocket>[];
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+      pushSocketFactory: ({
+        required String baseUrl,
+        required SessionCookieStore session,
+        required void Function(PushItem item) onItem,
+      }) =>
+          PushSocketClient(
+        baseUrl: baseUrl,
+        session: session,
+        onItem: onItem,
+        opener: (uri, headers) async {
+          final socket = FakeSocket();
+          sockets.add(socket);
+          return socket;
+        },
+        backoff: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    final openedItems = <int>[];
+    state.pushOpenItems.listen(openedItems.add);
+    await state.start();
+
+    await state.login('lan', 'secret');
+    await state.setPushAlertsEnabled(true);
+    await waitUntil(() => sockets.isNotEmpty);
+
+    expect(host.running, isTrue, reason: '开关打开且已登录时要起前台服务');
+    expect(state.pushAlertsEnabled, isTrue);
+
+    await sockets.single.emit('{"type":"hello","userId":1}');
+    await sockets.single.emit(
+      '{"type":"item","item":{"id":42,"title":"免费领取","category":"software","obtain":"free","score":88}}',
+    );
+    await waitUntil(() => host.notifications.isNotEmpty);
+
+    expect(host.notifications, hasLength(1));
+    expect(host.notifications.single.itemId, 42);
+    expect(host.notifications.single.title, '免费领取');
+    expect(host.notifications.single.body, contains('software'));
+
+    host.openItem(42);
+    await waitUntil(() => openedItems.isNotEmpty);
+    expect(openedItems, [42]);
+
+    // 常驻通知上的「关闭提醒」→ 开关关掉、连接与服务一起停
+    host.disableByUser();
+    await waitUntil(() => !state.pushAlertsEnabled);
+    await waitUntil(() => !host.running);
+  });
+
+  test('退出登录停服务与长连接；未登录时开开关不会连', () async {
+    final api = FakeRadarApi();
+    final host = NoopPushNotificationHost();
+    final sockets = <FakeSocket>[];
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+      pushSocketFactory: ({
+        required String baseUrl,
+        required SessionCookieStore session,
+        required void Function(PushItem item) onItem,
+      }) =>
+          PushSocketClient(
+        baseUrl: baseUrl,
+        session: session,
+        onItem: onItem,
+        opener: (uri, headers) async {
+          final socket = FakeSocket();
+          sockets.add(socket);
+          return socket;
+        },
+        backoff: (_) => const Duration(milliseconds: 5),
+      ),
+    );
+    await state.start();
+
+    // 未登录：开关能存，但不该建连
+    await state.setPushAlertsEnabled(true);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(sockets, isEmpty);
+    expect(host.running, isFalse);
+
+    await state.login('lan', 'secret');
+    await waitUntil(() => sockets.isNotEmpty);
+    expect(host.running, isTrue);
+
+    await state.logout();
+    await waitUntil(() => !host.running);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(state.isLoggedIn, isFalse);
+  });
+}
