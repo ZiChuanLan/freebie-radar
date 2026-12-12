@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
@@ -11,7 +13,8 @@ import { join } from "node:path";
  * 所以用动态 import 拿模块；脚本自己用 `process.argv[1] === fileURLToPath(import.meta.url)`
  * 守卫 main()，被 import 时只导出函数、不跑全量检查。
  */
-type Candidates = { mustHit: string[]; literals: string[] };
+type Candidates = { mustHit: string[]; bareValues: string[]; exempt: Exempt[] };
+type Exempt = { value: string; line: number; hint: string };
 type Checker = {
   parseDictKeys: (source: string) => Set<string>;
   loadDictKeys: () => Set<string>;
@@ -47,10 +50,34 @@ test("占位符名字不同不算覆盖，只作为近似命中报告", () => {
   assert.deepEqual(check.approxMatches("形态：{v} ×", keys), []);
 });
 
-test("数据类字面量只统计，不进必须命中的集合", () => {
-  const { mustHit, literals } = check.collectCandidates(join(ROOT, "src/web/src/components/PushPanel.tsx"));
-  assert.ok(literals.includes("黑五"), "PushPanel 的 keywords 常量应落在「仅统计」");
-  assert.equal(mustHit.includes("黑五"), false, "数据字面量不该算作必须命中的文案");
+test("没标记的裸字面量必须进必须命中", () => {
+  const dir = mkdtempSync(join(tmpdir(), "i18n-check-"));
+  const file = join(dir, "probe.tsx");
+  writeFileSync(file, ['const LABEL = "保存失败";', "export default LABEL;", ""].join("\n"));
+  const { mustHit, exempt } = check.collectCandidates(file);
+  assert.ok(mustHit.includes("保存失败"), "裸字面量默认必须命中（否则界面文案能藏进数据表）");
+  assert.equal(exempt.length, 0);
+});
+
+// 豁免必须是「同一行」的硬边界：以后有人把标记往上挪一行，机制就悄悄松了。
+// 和前缀不算覆盖是同一类断言 —— 证明边界是硬的，不是靠约定。
+test("// i18n-ignore 只在同一行生效，跨行不算", () => {
+  const dir = mkdtempSync(join(tmpdir(), "i18n-check-"));
+  const sameLine = join(dir, "same.tsx");
+  writeFileSync(sameLine, ['const A = "账号已锁定"; // i18n-ignore', ""].join("\n"));
+  const a = check.collectCandidates(sameLine);
+  assert.equal(a.mustHit.includes("账号已锁定"), false);
+  assert.deepEqual(a.exempt.map((e) => e.value), ["账号已锁定"]);
+
+  const block = join(dir, "block.tsx");
+  writeFileSync(block, ['const B = "保留策略已保存"; /* i18n-ignore */', ""].join("\n"));
+  assert.deepEqual(check.collectCandidates(block).exempt.map((e) => e.value), ["保留策略已保存"]);
+
+  const nextLine = join(dir, "next-line.tsx");
+  writeFileSync(nextLine, ["// i18n-ignore", 'const C = "清理完成";', ""].join("\n"));
+  const c = check.collectCandidates(nextLine);
+  assert.equal(c.exempt.length, 0, "标记在上一行不算豁免");
+  assert.ok(c.mustHit.includes("清理完成"), "跨行标记不生效，该字面量仍然算未覆盖");
 });
 
 test("词典里的注释掉的词条不算覆盖", () => {
@@ -61,12 +88,12 @@ test("词典里的注释掉的词条不算覆盖", () => {
   assert.ok(check.parseDictKeys(`"${urlKey}": "https://example.com/webhook",`).has(urlKey));
 });
 
-test("端到端：脚本进程 exit 0，并打出必须命中 / 仅统计两行", () => {
+test("端到端：脚本进程 exit 0，并打出必须命中 / 已豁免两行", () => {
   const res = spawnSync(process.execPath, ["--no-warnings", "scripts/i18n-check.mjs", "--quiet"], {
     cwd: ROOT,
     encoding: "utf8",
   });
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /必须命中：\d+ 条，未覆盖 0 条/);
-  assert.match(res.stdout, /仅统计：\d+ 条字面量/);
+  assert.match(res.stdout, /已豁免（\/\/ i18n-ignore）：\d+ 条/);
 });

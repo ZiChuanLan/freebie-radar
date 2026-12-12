@@ -4,10 +4,15 @@
  *
  * 词条的 key 就是中文原文，所以「有没有被 t() 包」和「词典里有没有这条」可以一起查出来。
  *
- * 判定分两类（AST 分类，不猜）：
- *  - 必须命中：t()/tr() 的字符串参数、JSX 文本节点。未命中 = 漏词，退出码 1。
- *  - 仅统计：其余裸字符串字面量（数据表、常量表里的中文，如 keywords: ["黑五"]）。
- *    不参与判定，但会把条数打出来——界面文案被写成裸常量时，靠这个数在 diff 里发现。
+ * 判定（AST 分类，不猜）：
+ *  - 必须命中：t()/tr() 的字符串参数、JSX 文本节点，以及**其余裸字符串字面量**。未命中 = 漏词，退出码 1。
+ *    裸字面量默认也必须命中，因为界面文案经常就是这么写的：`onNotify?.("保存失败")`、
+ *    `{ NoReq: "免登录" }` 这类映射表直接渲染到卡片上。默认放过它们，等于给「把文案藏进数据表」留后门。
+ *  - 已豁免：只有**该字面量所在行**含 `// i18n-ignore`（同行的块注释 i18n-ignore 也认）才移出判定，
+ *    并逐条打印。不写跨行豁免，免得一个标记放过一整段。豁免清单是这份检查唯一的人审入口。
+ *
+ * 关于 `{{query}}`：它是普通字符串里的双花括号字面量（ExternalProvidersPanel.tsx:463/468 的 t() 参数），
+ * 不是模板语法，别当提取假象处理。
  *
  * 为什么两边都要 trim：
  *   源码把长句切成多个 t(" … ") 片段，所以词典 key 带首尾空格（en/ai.ts: [" 待审": " pending"]、
@@ -131,17 +136,44 @@ function translateArgText(node) {
 
 /**
  * 收集一个文件里的中文候选。
- * 返回 { mustHit, literals }：mustHit = t()/tr() 参数 + JSX 文本；literals = 其余裸字面量（只统计）。
+ * 返回 { mustHit, exempt }：
+ *   mustHit = t()/tr() 参数 + JSX 文本 + 其余裸字面量（默认必须命中）
+ *   exempt  = 所在行标了 // i18n-ignore 的裸字面量（逐条打印，供人审）
  */
 export function collectCandidates(file) {
   const src = readFileSync(file, "utf8");
+  const lines = src.split(/\r?\n/);
   const kind = /\.(tsx|jsx)$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
   const mustHit = [];
-  const literals = [];
+  const bareValues = [];
+  const exempt = [];
+  const lineOf = (node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
   const push = (into, text) => {
     const value = String(text).trim();
     if (looksLikeCopy(value)) into.push(value);
+  };
+  /** 豁免条目的上下文提示（`keywords 数组里的「黑五」`），人审时一眼能判断该不该留豁免。 */
+  const contextOf = (node) => {
+    const parent = node.parent;
+    if (parent && ts.isArrayLiteralExpression(parent)) {
+      const owner = parent.parent;
+      return owner && ts.isPropertyAssignment(owner) ? `${owner.name.getText(sf)} 数组` : "数组";
+    }
+    if (parent && ts.isPropertyAssignment(parent)) return parent.name.getText(sf);
+    if (parent && ts.isVariableDeclaration(parent)) return parent.name.getText(sf);
+    return "";
+  };
+  /** 裸字面量：所在行有 i18n-ignore 才豁免，否则一律算必须命中（不写跨行豁免）。 */
+  const bare = (node, text) => {
+    const value = String(text).trim();
+    if (!looksLikeCopy(value)) return;
+    const line = lineOf(node);
+    if (/i18n-ignore/.test(lines[line - 1] ?? "")) exempt.push({ value, line, hint: contextOf(node) });
+    else {
+      bareValues.push({ value, line });
+      mustHit.push(value);
+    }
   };
 
   const visit = (node) => {
@@ -150,7 +182,7 @@ export function collectCandidates(file) {
       if (first) {
         const text = translateArgText(first);
         if (text !== null) push(mustHit, text);
-        // 第一个参数已按 t() 处理，不再当作裸字面量统计；其余参数照常遍历（里面可能还有 t()）
+        // 第一个参数已按 t() 处理，不再当作裸字面量；其余参数照常遍历（里面可能还有 t()）
         for (const arg of node.arguments.slice(1)) visit(arg);
         return;
       }
@@ -159,24 +191,24 @@ export function collectCandidates(file) {
       push(mustHit, node.text);
       return;
     }
+    // 模板字符串：文字片段同样是文案候选；内插表达式继续遍历，里面裹着的 t() 照常算
     if (ts.isTemplateExpression(node)) {
-      // 模板字符串的文字片段归「仅统计」；内插表达式继续遍历，里面裹着的 t() 仍算必须命中
-      push(literals, node.head.text);
+      bare(node, node.head.text);
       for (const span of node.templateSpans) {
-        push(literals, span.literal.text);
+        bare(node, span.literal.text);
         visit(span.expression);
       }
       return;
     }
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      push(literals, node.text);
+      bare(node, node.text);
       return;
     }
     ts.forEachChild(node, visit);
   };
 
   ts.forEachChild(sf, visit);
-  return { mustHit, literals };
+  return { mustHit, bareValues, exempt };
 }
 
 function main() {
@@ -195,13 +227,23 @@ function main() {
   let total = 0;
   let covered = 0;
   const missingByFile = new Map();
-  const literalValues = [];
+  const exempt = [];
+  const bareCoveredByFile = new Map();
   const approx = [];
 
   for (const file of files) {
     const seen = new Set();
-    const { mustHit, literals } = collectCandidates(file);
-    for (const value of literals) if (!literalValues.includes(value)) literalValues.push(value);
+    const { mustHit, bareValues, exempt: exempted } = collectCandidates(file);
+    for (const item of exempted) exempt.push({ ...item, file });
+    // 裸写但词典里已有：检查按 key 判定，会判「覆盖」，可运行时没包 t() 就是中文。
+    // 这条单独报出来，别让「写了词条却没调用」继续隐形。
+    const bareSeen = new Set();
+    for (const { value, line } of bareValues) {
+      if (bareSeen.has(value) || !isCovered(value, keys)) continue;
+      bareSeen.add(value);
+      if (!bareCoveredByFile.has(file)) bareCoveredByFile.set(file, []);
+      bareCoveredByFile.get(file).push({ value, line });
+    }
     for (const value of mustHit) {
       if (seen.has(value)) continue;
       seen.add(value);
@@ -228,9 +270,24 @@ function main() {
   }
 
   console.log(`\n必须命中：${total} 条，未覆盖 ${missingTotal} 条（覆盖率 ${pct}%）`);
-  console.log(`仅统计：${literalValues.length} 条字面量（数据类，不参与判定）`);
+  // 豁免清单每次运行都打：它是这份检查唯一的人审入口，只在失败时打等于没有
+  console.log(`已豁免（// i18n-ignore）：${exempt.length} 条`);
   if (!quiet) {
-    for (const value of literalValues.slice(0, 10)) console.log(`  · ${value}`);
+    for (const item of exempt.slice(0, 20)) {
+      const where = `${relative(SRC, item.file).split(sep).join("/")}:${item.line}`;
+      // 多行示例压成一行显示，免得审计清单被一段 JSON 撑开
+      const flat = item.value.replace(/\s+/g, " ");
+      const shown = flat.length > 80 ? flat.slice(0, 80) + "…" : flat;
+      console.log(`  · ${where}  ${item.hint ? item.hint + "里的" : ""}「${shown}」`);
+    }
+    if (exempt.length > 20) console.log(`  …（共 ${exempt.length} 条，只列前 20 条）`);
+  }
+  // 裸写 + 词典里有：检查按 key 判定会算覆盖，但运行时没包 t() 就是中文。只报告，不改 exit code。
+  const bareCovered = [...bareCoveredByFile].flatMap(([file, list]) => list.map((item) => ({ file, ...item })));
+  console.log(`裸写但词典里有（没包 t()，不会翻译）：${bareCovered.length} 条`);
+  if (!quiet) {
+    for (const { file, value, line } of bareCovered.slice(0, 60)) console.log(`  · ${relative(SRC, file).split(sep).join("/")}:${line}  「${value}」`);
+    if (bareCovered.length > 60) console.log(`  …（共 ${bareCovered.length} 条，只列前 60 条）`);
   }
   // 近似命中：只是解释「为什么明明写了同句还报缺」，本身仍算未覆盖（运行时精确查表）
   console.log(`近似命中（占位符名不同，运行时会回落中文）：${approx.length} 条`);
