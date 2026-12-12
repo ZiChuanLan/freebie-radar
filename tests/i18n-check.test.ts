@@ -5,6 +5,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { t } from "../src/web/src/lib/i18n.ts";
 
 /**
  * scripts/i18n-check.mjs 的判据测试。
@@ -96,4 +97,13 @@ test("端到端：脚本进程 exit 0，并打出必须命中 / 已豁免两行"
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /必须命中：\d+ 条，未覆盖 0 条/);
   assert.match(res.stdout, /已豁免（\/\/ i18n-ignore）：\d+ 条/);
+});
+
+// 包 t() 是零风险的证据：t() 在中文下走 interpolate(zh, params)，直接返回原文
+// （src/web/src/lib/i18n.ts:121-122 的 `if (lang === "zh") return interpolate(zh, params);`）。
+// 所以「保留策略已保存」包之前渲染的是这句，包之后渲染的还是这句，一个字符都不变。
+test("t() 查不到英文时回落中文，中文界面不变", () => {
+  assert.equal(t("保存失败"), "保存失败");
+  assert.equal(t("保留策略已保存"), "保留策略已保存");
+  assert.equal(t("还没进词典的文案"), "还没进词典的文案");
 });

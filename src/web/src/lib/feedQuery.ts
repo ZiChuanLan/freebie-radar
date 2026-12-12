@@ -1,6 +1,7 @@
 import { applyChannelQuery } from "../../../shared/channel-query.ts";
 import { isCategory, isContentKind, isObtainMode } from "../../../shared/taxonomy.ts";
 import { DEFAULT_CHANNELS, FIXED_VIEW_KEYS, categoriesForPreset, visibleChannels, type ChannelConfig, type ChannelLoadStatus } from "../../../shared/channels.ts";
+import { t } from "./i18n.ts";
 export type FeedState = {
   preset: string;
   search: string;
@@ -249,9 +250,9 @@ export function personalStateWritePath(loggedIn: boolean): { item: (id: number) 
 export function inheritedFilterLabels(preset: string): { kind: string; obtain: string; range: string } {
   return {
     // 形态选项原本按频道给名字（真福利/好价/开源/要闻/资讯），降级成固定视图时落到「全部」
-    kind: preset === "verified" ? "真福利" : preset === "deal" ? "好价" : preset === "opensource" ? "开源" : preset === "news" ? "要闻" : preset === "info" ? "资讯" : "全部",
-    obtain: preset === "verified" ? "白嫖+条件" : "不限",
-    range: preset === "verified" ? "7天内" : "不限",
+    kind: preset === "verified" ? t("真福利") : preset === "deal" ? t("好价") : preset === "opensource" ? t("开源") : preset === "news" ? t("要闻") : preset === "info" ? t("资讯") : t("全部"),
+    obtain: preset === "verified" ? t("白嫖+条件") : t("不限"),
+    range: preset === "verified" ? t("7天内") : t("不限"),
   };
 }
 
@@ -268,10 +269,10 @@ export function countAdditionalFilters(state: FeedState): number {
 /** Describe actual enforced constraints, not a blanket claim that AI keep means free. */
 export function feedPolicyLabels(query: string): string[] {
   const p = new URLSearchParams(query), labels: string[] = [];
-  if (p.get("aiOnly") === "1") labels.push("审核保留");
-  else if (p.get("hideRejected") === "1") labels.push("隐藏审核拒绝");
-  if (p.get("unexpired") === "1") labels.push("未过期");
-  if (p.get("maxAgeDays") === "7") labels.push("近7天");
-  if (p.get("obtain") === "free,conditional") labels.push("直接或有条件领取");
+  if (p.get("aiOnly") === "1") labels.push(t("审核保留"));
+  else if (p.get("hideRejected") === "1") labels.push(t("隐藏审核拒绝"));
+  if (p.get("unexpired") === "1") labels.push(t("未过期"));
+  if (p.get("maxAgeDays") === "7") labels.push(t("近7天"));
+  if (p.get("obtain") === "free,conditional") labels.push(t("直接或有条件领取"));
   return labels;
 }
