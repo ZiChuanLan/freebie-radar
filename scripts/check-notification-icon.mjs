@@ -20,8 +20,11 @@
 import { inflateSync } from "node:zlib";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+// fileURLToPath 而不是 URL.pathname：检出路径含空格时 pathname 会给出 %20，路径就失效了
+// （Windows 用户目录带空格很常见），fileURLToPath 才还原成真实路径。
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const RES_DIR = join(ROOT, "app", "android", "app", "src", "main", "res");
 const KOTLIN_DIR = join(ROOT, "app", "android", "app", "src", "main", "kotlin");
 
