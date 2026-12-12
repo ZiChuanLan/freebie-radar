@@ -282,9 +282,14 @@ function main() {
     }
     if (exempt.length > 20) console.log(`  …（共 ${exempt.length} 条，只列前 20 条）`);
   }
-  // 裸写 + 词典里有：检查按 key 判定会算覆盖，但运行时没包 t() 就是中文。只报告，不改 exit code。
+  // 「裸写但词典里有」是提示位，不进 fail，也不给白名单——白名单等于第二个豁免清单，
+  // 豁免只留 // i18n-ignore 一个口子。目前稳定是 13 条（13 个不同值），全部来自
+  // inheritedFilterLabels / feedPolicyLabels（src/web/src/lib/feedQuery.ts）：
+  // 这两个函数按契约返回**中文标签**，由消费方 t() 翻译（App.tsx:1764/1813/1833 的三处 option 文案、
+  // ChannelsPanel.tsx:44 的 policyLine）。所以这 13 条预期长期存在，不要为它们加 t()（会变成 t(t(x))
+  // 双重翻译，且函数会返回语言相关字符串，将来谁写 labels.kind === "真福利" 在英文下会静默失效）。
   const bareCovered = [...bareCoveredByFile].flatMap(([file, list]) => list.map((item) => ({ file, ...item })));
-  console.log(`裸写但词典里有（没包 t()，不会翻译）：${bareCovered.length} 条`);
+  console.log(`裸写但词典里有（预期：消费方 t() 的标签函数）：${bareCovered.length} 条`);
   if (!quiet) {
     for (const { file, value, line } of bareCovered.slice(0, 60)) console.log(`  · ${relative(SRC, file).split(sep).join("/")}:${line}  「${value}」`);
     if (bareCovered.length > 60) console.log(`  …（共 ${bareCovered.length} 条，只列前 60 条）`);
