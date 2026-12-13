@@ -723,6 +723,7 @@ function persist(
       const effectiveKindRaw = verdict
         ? resolveKind(verdict.kind, verdict.keep, {
             title: e.title,
+            url: e.url,
             summary: e.summary ?? undefined,
             sourceId,
             category: categoryForSource(sourceId, verdict.category || e.category, srcHints),
@@ -831,7 +832,7 @@ const scoreCtx = {
         const baseCategory = categoryForSource(sourceId, isSharedResource(raw.title, raw.summary ?? "", raw.content ?? "", raw.url) ? "pan" : proposedCategory, srcHints);
         const baseObtain = verdict ? effectiveObtain : existing.ai_keep === null ? e.obtain : existing.obtain ?? e.obtain;
         const nextAutoKind = verdict ? effectiveKind : resolveKind(existing.kind, existing.ai_keep === null ? null : existing.ai_keep === 1, {
-          title: e.title, summary: e.summary ?? "", sourceId, category: baseCategory, obtain: baseObtain,
+          title: e.title, summary: e.summary ?? "", url: e.url, sourceId, category: baseCategory, obtain: baseObtain,
           isFree: e.isFree, price: e.price, kindHint: srcHints.kindHint, guardEnabled: srcHints.guardEnabled,
           freebieOnlySource: FREEBIE_ONLY_SOURCES.has(sourceId),
         });
