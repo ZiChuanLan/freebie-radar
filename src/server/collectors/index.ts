@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { aiEnabled, config, pushEnabled } from "../config.ts";
 import { all, get, run, tx } from "../db.ts";
-import { demoteEditorialGoods, demoteOfflineCategory, enforceFreebieEvidence, enrichItem, FREEBIE_ONLY_SOURCES, isCategory, resolveKind, type Category, type ContentKind } from "../enrich/index.ts";
+import { capKindByHost, demoteEditorialGoods, demoteOfflineCategory, enforceFreebieEvidence, enrichItem, FREEBIE_ONLY_SOURCES, isCategory, resolveKind, type Category, type ContentKind } from "../enrich/index.ts";
 import { calibrateScoreByObtain, resolveDbMergeKey } from "../enrich/alias.ts";
 import { getAiSettings, matchesEntryNoise, shouldPassSourceToAi, shouldReview, type AiVerdict } from "../enrich/ai.ts";
 import { enqueueForAi, reviewFreshNow, setPostReviewHandler } from "../enrich/ai-queue.ts";
@@ -720,6 +720,8 @@ function persist(
 
       const verdict = aiMap?.get(index) ?? null;
       const effectiveObtainRaw = verdict?.obtain ?? e.obtain;
+      // 无 AI 结论时 e.kind 来自 enrichItem、不过 resolveKind，必须单独过文章流闸，
+      // 否则 AI 挂掉/额度耗尽期间 post.smzdm.com 的文章会继续进开源/好价频道
       const effectiveKindRaw = verdict
         ? resolveKind(verdict.kind, verdict.keep, {
             title: e.title,
@@ -734,7 +736,19 @@ function persist(
             kindHint: srcHints.kindHint,
             guardEnabled: srcHints.guardEnabled,
           })
-        : e.kind;
+        : capKindByHost(e.kind, {
+            title: e.title,
+            summary: e.summary ?? undefined,
+            url: e.url,
+            sourceId,
+            category: categoryForSource(sourceId, e.category, srcHints),
+            obtain: e.obtain,
+            isFree: e.isFree,
+            price: e.price,
+            freebieOnlySource: FREEBIE_ONLY_SOURCES.has(sourceId),
+            kindHint: srcHints.kindHint,
+            guardEnabled: srcHints.guardEnabled,
+          });
       // 白嫖证据校验：抽奖 → lottery，明确标价 → deal（只做否定，不替 AI 确认福利）
       // 必须把分类传进去：资讯类分类（时政/国际/财经/股票）下的 freebie 判错误要在这里降级
       const evidenced = enforceFreebieEvidence(effectiveKindRaw, effectiveObtainRaw, e.title, verdict?.category ?? e.category, {

@@ -88,8 +88,12 @@ function articleStreamHost(url: string | null | undefined): string | null {
   }
 }
 
-/** 文章流的 kind 上限：没有可领取对象时最高只到 info；noise 永不动。 */
-function capByArticleStreamHost(kind: ContentKind, input: Parameters<typeof guessKind>[0]): ContentKind {
+/**
+ * 文章流的 kind 上限：没有可领取对象时最高只到 info；noise 永不动。
+ * 幂等且只往下压，可以重复调用：`resolveKind()` 出口调它，无 AI 的 ingest 分支也要单独调它
+ * （`verdict ? resolveKind(...) : e.kind` 里的 `e.kind` 来自 `enrichItem`，不过 `resolveKind`）。
+ */
+export function capKindByHost(kind: ContentKind, input: Parameters<typeof guessKind>[0]): ContentKind {
   if (kind === "noise") return kind;
   const host = articleStreamHost(input.url);
   if (!host || !ARTICLE_STREAM_HOSTS.has(host)) return kind;
@@ -251,14 +255,14 @@ export function alignKindWithCategory(
  * 最终形态。**AI 是基准，规则只做初筛与兜底**：
  * - AI 已给出合法形态且未判噪音 → 直接采用，只有「硬矛盾」才纠正
  * - AI 未给结论（未启用 / 未审 / 返回空）→ 规则兜底：结构化证据优先，其次词法
- * - 最后统一过「文章流 host 上限」：任何调用路径都不能绕过
+ * - 最后统一过「文章流 host 上限」：任何 `resolveKind` 调用路径都不能绕过
  */
 export function resolveKind(
   aiKind: unknown,
   aiKeep: boolean | null | undefined,
   fallbackInput: Parameters<typeof guessKind>[0],
 ): ContentKind {
-  return capByArticleStreamHost(decideKind(aiKind, aiKeep, fallbackInput), fallbackInput);
+  return capKindByHost(decideKind(aiKind, aiKeep, fallbackInput), fallbackInput);
 }
 
 function decideKind(

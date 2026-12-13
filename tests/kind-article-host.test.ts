@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveKind } from "../src/server/enrich/kind.ts";
+import { capKindByHost, resolveKind } from "../src/server/enrich/kind.ts";
+import { enrichItem } from "../src/server/enrich/index.ts";
 
 /**
  * 文章流 host 上限（`ARTICLE_STREAM_HOSTS`）。
@@ -138,4 +139,45 @@ test("null / 空 / 坏 URL 不抛异常，行为与改动前一致", () => {
   assert.equal(resolveKind("freebie", true, { ...ctx, url: "" }), "freebie");
   assert.equal(resolveKind("freebie", true, { ...ctx, url: "not a url" }), "freebie");
   assert.equal(resolveKind("freebie", true, { ...ctx, url: "post.smzdm.com/p/x" }), "freebie");
+});
+
+/**
+ * 无 AI 结论时 ingest 走 `verdict ? resolveKind(...) : e.kind`，而 `e.kind` 来自 enrichItem、
+ * 不经过 resolveKind，所以 collectors 里显式再调一次 capKindByHost。下面复现同一条表达式。
+ */
+function noAiKind(title: string, url: string) {
+  const e = enrichItem({ externalId: "no-ai", url, title, summary: "", publishedAt: "2025-01-01T00:00:00.000Z" }, "rss-smzdm");
+  assert.ok(e, `enrichItem 识别不了这条：${title}`);
+  const capped = capKindByHost(e.kind, {
+    title: e.title,
+    summary: e.summary ?? undefined,
+    url: e.url,
+    sourceId: "rss-smzdm",
+    category: e.category,
+    obtain: e.obtain,
+    isFree: e.isFree,
+    price: e.price,
+    freebieOnlySource: false,
+  });
+  return { before: e.kind, after: capped };
+}
+
+test("无 AI 结论（AI 挂掉 / 额度耗尽）时文章流仍要过闸：好价文章不再进好价频道", () => {
+  // enrichItem 的 kindInput 不带 url，所以无 AI 时 e.kind 直接按词法落 deal —— 这就是被绕过的那一段
+  const lego = noAiKind("《乐高星球大战》Switch版原价59.99现5.99美元", POST);
+  assert.equal(lego.before, "deal");
+  assert.equal(lego.after, "info");
+
+  assert.equal(noAiKind("《邪恶冥刻》22元创史低，12月17日结束：买前先想清这三件事", POST).after, "info");
+
+  // id=219666：同样因为 kindInput 不带 url，无 AI 时 e.kind 本来就落 info（不是 opensource），
+  // 这条只锁住「过闸之后仍是 info」，不回归。
+  const unitree = noAiKind("宇树把机器人技能写成Markdown，写代码的人该抄这份文档", POST);
+  assert.equal(unitree.after, "info");
+});
+
+test("无 AI 结论时证据仍然生效：同 host 的领取帖不会被无条件压成 info", () => {
+  const giveaway = noAiKind("XX 免费领取 30 天会员", POST);
+  assert.equal(giveaway.before, "freebie");
+  assert.equal(giveaway.after, "freebie");
 });
