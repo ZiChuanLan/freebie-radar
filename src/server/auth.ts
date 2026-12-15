@@ -13,7 +13,7 @@ import {
 import { createHttp } from "./http.ts";
 import { randomToken, sha256Base64Url, sha256Hex, signToken, timingSafeEqualStr, verifySignedToken } from "./crypto.ts";
 import { adminHostAllowed, clientAddress, limitClientAction, limitUserAction } from "./security.ts";
-import { burnPasswordCheck, clearPasswordFailures, hashPassword, passwordLockRemaining, registerPasswordFailure, validatePassword, verifyPassword } from "./password.ts";
+import { burnPasswordCheck, clearPasswordFailures, hashPassword, passwordFailureRoom, passwordLockRemaining, registerPasswordFailure, validatePassword, verifyPassword } from "./password.ts";
 import { loginMethodsConfigured, loginWallActive } from "./login-wall.ts";
 import { disconnectPushSession } from "./push-ws.ts";
 import {
@@ -803,6 +803,10 @@ function finishLogin(c: Context, profile: LinuxdoProfile, options: LoginFinishOp
       c.header("Retry-After", String(wait));
       return c.json({ error: `尝试人数过多，请 ${Math.ceil(wait / 60)} 分钟后再试`, retryAfter: wait }, 429);
     };
+    // 满表 fail-closed 必须前移到密码校验之前：否则满表 + 新 key 时正确密码能直接 200 登录，
+    // 错误密码却 429，成为「错误 429 / 正确 200」的可区分 oracle，攻击者可忽略 429 无限猜。
+    const mustWait = passwordFailureRoom(keys);
+    if (mustWait > 0) return overflowResponse(mustWait);
 
     const row = findLocalUser(username);
     if (!row || !row.password_hash) {

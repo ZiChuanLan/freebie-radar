@@ -106,6 +106,36 @@ test("password：满表（5000 条 failures>=2）时新 key fail-closed，不静
   pw.resetPasswordLimiterForTests();
 });
 
+test("password：passwordFailureRoom 满表预检全有或全无，已有条目与过期清理语义", () => {
+  pw.resetPasswordLimiterForTests();
+  const t0 = 1_700_000_000_000;
+
+  // 空表：新 key 不等待；建档后 needNew=0 也不等待。
+  assert.equal(pw.passwordFailureRoom(["account:a"], t0), 0);
+  pw.registerPasswordFailure(["account:a"], t0);
+  assert.equal(pw.passwordFailureRoom(["account:a"], t0), 0);
+
+  // 填到 4999：只剩 1 个空槽。
+  for (let i = 0; i < 4998; i += 1) pw.registerPasswordFailure([`account:f_${i}`], t0);
+  assert.equal(pw.passwordFailureEntryCountForTests(), 4999);
+
+  // 需要 2 槽却只有 1 槽：整次 overflow，且预检不建档、不做半记账。
+  assert.equal(pw.passwordFailureRoom(["account:new1", "account:new2"], t0), 300);
+  assert.equal(pw.passwordFailureEntryCountForTests(), 4999, "预检只清过期条目，不建档");
+  // 需要 1 槽：放行；满表但两 key 都已存在：needNew=0，放行。
+  assert.equal(pw.passwordFailureRoom(["account:new1"], t0), 0);
+  assert.equal(pw.passwordFailureRoom(["account:a", "account:f_0"], t0), 0);
+
+  // 过期且未锁定的条目应被预检清理，腾出槽位后放行。
+  pw.registerPasswordFailure(["account:last"], t0); // size -> 5000
+  assert.equal(pw.passwordFailureEntryCountForTests(), 5000);
+  const t1 = t0 + pw.PASSWORD_WINDOW_MS + 1;
+  assert.equal(pw.passwordFailureRoom(["account:brand-new"], t1), 0);
+  assert.equal(pw.passwordFailureEntryCountForTests(), 0, "过期条目应被清理干净");
+
+  pw.resetPasswordLimiterForTests();
+});
+
 test("auth：失败表满时 /api/auth/password/login 返回 429 + Retry-After，不误报 401", async () => {
   pw.resetPasswordLimiterForTests();
   // 路由用的是真实 Date.now()，填充条目必须处于窗口内，否则会被当成过期清理掉

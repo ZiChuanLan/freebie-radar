@@ -1546,7 +1546,7 @@ let warnedAdminLocked = false;
  * 登录用户 20 次/分钟，访客 8 次/分钟（访客只能按 IP 归并，反代下可能共用，宁可紧一点）。
  */
 const externalQuota = new Map<string, number[]>();
-/** 测试用：暴露配额表本身，验证 >2000 时的硬上限淘汰 */
+/** 测试用：暴露配额表本身，验证 2000 硬上限下的 fail-closed 与过期清理 */
 export const externalQuotaForTests = externalQuota;
 let lastExternalQuotaSweepAt = 0;
 let externalQuotaSweepCount = 0;
@@ -1562,15 +1562,16 @@ export function externalQuotaSweepsForTests(): number {
 }
 export function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
   const now = Date.now();
+  const isNewKey = !externalQuota.has(key);
   const hits = (externalQuota.get(key) ?? []).filter((t) => now - t < windowMs);
   if (hits.length >= limit) {
     externalQuota.set(key, hits);
     return Math.max(1, Math.ceil((windowMs - (now - (hits[0] ?? now))) / 1000));
   }
-  hits.push(now);
-  externalQuota.set(key, hits);
-  if (externalQuota.size > 2000) {
-    // 过期清理最多每窗口全扫一次：size>2000 时不再成为每请求固定的 O(2000) 成本。
+  // 满表 + 新 key：先按窗口节流全扫过期条目（size 不会再超过 2000，不能等 size>2000）。
+  // 清完仍满则 fail closed：绝不淘汰别的活跃 key，否则伪造 x-forwarded-for 的 churn
+  // 会把活跃登录用户/访客的计数洗掉，配额被无限重置。
+  if (isNewKey && externalQuota.size >= 2000) {
     if (now - lastExternalQuotaSweepAt >= windowMs) {
       lastExternalQuotaSweepAt = now;
       externalQuotaSweepCount += 1;
@@ -1578,14 +1579,11 @@ export function takeExternalQuota(key: string, limit: number, windowMs = 60_000)
         if (!ts.some((t) => now - t < windowMs)) externalQuota.delete(k);
       }
     }
-    // 按插入序淘汰最旧条目，但跳过当前 key：否则 churn 会把本次正在计数的配额洗掉，
-    // 攻击者可据此无限重置自己的配额。每请求 size 最多 +1，这里通常只删 1 条，摊还 O(1)。
-    for (const k of externalQuota.keys()) {
-      if (externalQuota.size <= 2000) break;
-      if (k === key) continue;
-      externalQuota.delete(k);
-    }
+    if (externalQuota.size >= 2000) return Math.ceil(windowMs / 1000);
   }
+  // 已存在的 key（含 hits 全部过期）：原地更新，不增长 size，也不触发满表拒绝。
+  hits.push(now);
+  externalQuota.set(key, hits);
   return 0;
 }
 

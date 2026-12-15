@@ -154,6 +154,36 @@ function ensureRoomForNewEntry(now: number): boolean {
 }
 
 /**
+ * 满表预检：必须在密码校验之前调用，真正阻断猜测。
+ *
+ * 只统计「本次请求需要新建的 key」——已有条目（包括临近锁定的）绝不动。全有或全无：
+ * 按本次请求所有要新建的 key 总数算槽位，4999 条 + [account, ip] 双新 key（只差 1 槽）
+ * 也必须整次 fail closed，不做半记账。
+ * @returns 0 可继续；>0 需要等待的秒数（调用方应直接 429，不再算 scrypt、不建档）。
+ */
+export function passwordFailureRoom(keys: readonly string[], now = Date.now()): number {
+  let needNew = 0;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const entry = failures.get(key);
+    if (!entry || (entry.lockedUntil <= now && now - entry.windowStartedAt >= PASSWORD_WINDOW_MS)) {
+      needNew += 1;
+    }
+  }
+  // 已有条目不动；needNew=0 的正常路径不额外全扫表
+  if (needNew === 0 || failures.size + needNew <= MAX_FAILURE_ENTRIES) return 0;
+  // 满表：先清过期且未锁定的条目（与 ensureRoomForNewEntry 完全同条件）
+  for (const [k, entry] of failures) {
+    if (entry.lockedUntil <= now && now - entry.windowStartedAt >= PASSWORD_WINDOW_MS) {
+      failures.delete(k);
+    }
+  }
+  return failures.size + needNew > MAX_FAILURE_ENTRIES ? OVERFLOW_WAIT_SECONDS : 0;
+}
+
+/**
  * 记录一次失败。
  * @returns 0 表示所有 key 都已计入；>0 表示满表 fail-closed、本次失败未计入，
  *         值为客户端应等待的秒数（调用方据此返回 429 + Retry-After，而不是静默丢弃）。
