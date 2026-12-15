@@ -33,10 +33,18 @@ function startLocalServer(
 
 test("model-catalog：即使开启 WEBHOOK_ALLOW_PRIVATE=1，仍永久硬封锁云端元数据 IMDS（IP/域名/DNS 解析）", async () => {
   await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://169.254.169.254/latest/meta-data"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://169.254.0.23/latest/meta-data"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://169.254.12.34/v1"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://192.0.0.192/opc/v2/instance"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://[::ffff:169.254.0.23]/v1"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://[::ffff:192.0.0.192]/v1"), /元数据|不允许/);
   await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://[fd00:ec2::254]/latest/meta-data"), /元数据|不允许/);
   await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://metadata.google.internal/computeMetadata/v1"), /元数据|不允许/);
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("http://metadata.tencentyun.com/latest/meta-data"), /元数据|不允许/);
   const imdsResolver = (async () => [{ address: "169.254.169.254", family: 4 }]) as never;
   await assert.rejects(() => modelCatalog.assertPublicEndpoint("https://imds-alias.example.com/v1", imdsResolver), /元数据|不允许/);
+  const oracleResolver = (async () => [{ address: "192.0.0.192", family: 4 }]) as never;
+  await assert.rejects(() => modelCatalog.assertPublicEndpoint("https://oracle-imds.example.com/v1", oracleResolver), /元数据|不允许/);
 });
 
 test("http：超过 maxResponseBytes 的普通响应与 gzip 膨胀响应均立即中止报错，防止 OOM", async () => {
