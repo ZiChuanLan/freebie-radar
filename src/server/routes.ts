@@ -1546,7 +1546,9 @@ let warnedAdminLocked = false;
  * 登录用户 20 次/分钟，访客 8 次/分钟（访客只能按 IP 归并，反代下可能共用，宁可紧一点）。
  */
 const externalQuota = new Map<string, number[]>();
-function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
+/** 测试用：暴露配额表本身，验证 >2000 时的硬上限淘汰 */
+export const externalQuotaForTests = externalQuota;
+export function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
   const now = Date.now();
   const hits = (externalQuota.get(key) ?? []).filter((t) => now - t < windowMs);
   if (hits.length >= limit) {
@@ -1556,8 +1558,15 @@ function takeExternalQuota(key: string, limit: number, windowMs = 60_000): numbe
   hits.push(now);
   externalQuota.set(key, hits);
   if (externalQuota.size > 2000) {
+    // 先清过期项（保留原有逻辑）
     for (const [k, ts] of externalQuota) {
       if (!ts.some((t) => now - t < windowMs)) externalQuota.delete(k);
+    }
+    // 过期项清完仍超上限（例如 60s 内出现 >2000 个伪造 IP），按插入序淘汰最旧条目，
+    // 让内存与每次全量遍历都有硬上限；新 key 与老 key 受同一上限约束，不开例外。
+    for (const k of externalQuota.keys()) {
+      if (externalQuota.size <= 2000) break;
+      externalQuota.delete(k);
     }
   }
   return 0;

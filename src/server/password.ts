@@ -145,10 +145,13 @@ function pruneFailureEntries(now: number): void {
     }
   }
   if (failures.size <= MAX_FAILURE_ENTRIES) return;
-  // 2) 仍超上限時只淘汰最舊的「未鎖定」條目，防範洗表攻擊清空既有鎖定
+  // 2) 仍超上限時只淘汰「未鎖定且低風險（failures<=1）」的條目：
+  //    绝不淘汰高失败计数的未锁定条目，否则洗表可把临近锁定（如已失败 9 次）的
+  //    账号计数洗掉，让锁定被无限重置。若剩下的都是高价值条目，本轮刚建档的
+  //    failures<=1 条目会先被淘汰（即不为新 key 建档），内存仍有硬上限。
   for (const [k, entry] of failures) {
     if (failures.size <= MAX_FAILURE_ENTRIES) break;
-    if (entry.lockedUntil <= now) failures.delete(k);
+    if (entry.lockedUntil <= now && entry.failures <= 1) failures.delete(k);
   }
 }
 

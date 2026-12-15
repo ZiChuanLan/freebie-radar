@@ -48,6 +48,29 @@ test("password：暴力破解锁定表不可被 5000+ 随机账号洗表清空",
   pw.resetPasswordLimiterForTests();
 });
 
+test("password：临近锁定（9 次失败）的账号不可被洗表重置锁定", () => {
+  pw.resetPasswordLimiterForTests();
+  const t0 = 1_700_000_000_000;
+  // 失败 9 次（未满 10，未锁定，但计数已很高）
+  for (let i = 0; i < pw.PASSWORD_MAX_FAILURES - 1; i += 1) {
+    pw.registerPasswordFailure(["account:victim2", "ip:203.0.113.7"], t0);
+  }
+  assert.equal(pw.passwordLockRemaining(["account:victim2"], t0), 0, "9 次失败时尚未锁定");
+
+  // 攻击者用 5005 个随机 key 洗表，撑爆上限并触发淘汰
+  for (let i = 0; i < 5005; i += 1) {
+    pw.registerPasswordFailure([`account:spray2_${i}`], t0 + 1000);
+  }
+
+  // 第 10 次失败应立即锁定；洗表不得把 9 次失败的计数洗掉
+  pw.registerPasswordFailure(["account:victim2", "ip:203.0.113.7"], t0 + 2000);
+  assert.ok(
+    pw.passwordLockRemaining(["account:victim2"], t0 + 2000) > 0,
+    "第 10 次失败后应锁定；旧逻辑会先淘汰 9 次失败的未锁定条目，导致此处剩余时间为 0",
+  );
+  pw.resetPasswordLimiterForTests();
+});
+
 test("auth：POST /api/auth/redeem-invite 拒绝已停用账号并具备防枚举限流", async () => {
   security.resetSecurityLimiterForTests();
   const now = new Date().toISOString();
