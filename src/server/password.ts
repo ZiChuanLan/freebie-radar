@@ -135,30 +135,39 @@ export function passwordLockRemaining(keys: readonly string[], now = Date.now())
 }
 
 const MAX_FAILURE_ENTRIES = 5000;
+/** 满表 fail-closed 时告知客户端的等待秒数（本次失败未计入） */
+const OVERFLOW_WAIT_SECONDS = Math.ceil(PASSWORD_LOCK_MS / 1000);
 
-function pruneFailureEntries(now: number): void {
-  if (failures.size <= MAX_FAILURE_ENTRIES) return;
-  // 1) 先清已過期且非鎖定中條目，絕不誤清仍在鎖定內的條目
+/**
+ * 为新 key 腾一个槽位：只清过期且未锁定的条目，绝不动活跃条目
+ * （尤其 failures>=2 的未锁定条目——淘汰它们等于把临近锁定的账号计数洗掉）。
+ * @returns true 可建档；false 表示满表且无过期条目可清，调用方必须 fail closed。
+ */
+function ensureRoomForNewEntry(now: number): boolean {
+  if (failures.size < MAX_FAILURE_ENTRIES) return true;
   for (const [k, entry] of failures) {
     if (entry.lockedUntil <= now && now - entry.windowStartedAt >= PASSWORD_WINDOW_MS) {
       failures.delete(k);
     }
   }
-  if (failures.size <= MAX_FAILURE_ENTRIES) return;
-  // 2) 仍超上限時只淘汰「未鎖定且低風險（failures<=1）」的條目：
-  //    绝不淘汰高失败计数的未锁定条目，否则洗表可把临近锁定（如已失败 9 次）的
-  //    账号计数洗掉，让锁定被无限重置。若剩下的都是高价值条目，本轮刚建档的
-  //    failures<=1 条目会先被淘汰（即不为新 key 建档），内存仍有硬上限。
-  for (const [k, entry] of failures) {
-    if (failures.size <= MAX_FAILURE_ENTRIES) break;
-    if (entry.lockedUntil <= now && entry.failures <= 1) failures.delete(k);
-  }
+  return failures.size < MAX_FAILURE_ENTRIES;
 }
 
-export function registerPasswordFailure(keys: readonly string[], now = Date.now()): void {
+/**
+ * 记录一次失败。
+ * @returns 0 表示所有 key 都已计入；>0 表示满表 fail-closed、本次失败未计入，
+ *         值为客户端应等待的秒数（调用方据此返回 429 + Retry-After，而不是静默丢弃）。
+ */
+export function registerPasswordFailure(keys: readonly string[], now = Date.now()): number {
+  let overflow = 0;
   for (const key of keys) {
     const entry = failures.get(key);
     if (!entry || (entry.lockedUntil <= now && now - entry.windowStartedAt >= PASSWORD_WINDOW_MS)) {
+      // 新条目（或过期重建）：先确保有空位；没有就 fail closed，绝不「建档后被同一次 prune 淘汰」
+      if (!ensureRoomForNewEntry(now)) {
+        overflow = Math.max(overflow, OVERFLOW_WAIT_SECONDS);
+        continue;
+      }
       failures.set(key, { failures: 1, windowStartedAt: now, lockedUntil: 0 });
       continue;
     }
@@ -169,7 +178,12 @@ export function registerPasswordFailure(keys: readonly string[], now = Date.now(
       entry.windowStartedAt = now;
     }
   }
-  pruneFailureEntries(now);
+  return overflow;
+}
+
+/** 测试用：当前条目数，用于断言硬上限 */
+export function passwordFailureEntryCountForTests(): number {
+  return failures.size;
 }
 
 export function clearPasswordFailures(keys: readonly string[]): void {

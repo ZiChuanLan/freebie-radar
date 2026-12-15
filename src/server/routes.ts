@@ -1548,6 +1548,18 @@ let warnedAdminLocked = false;
 const externalQuota = new Map<string, number[]>();
 /** 测试用：暴露配额表本身，验证 >2000 时的硬上限淘汰 */
 export const externalQuotaForTests = externalQuota;
+let lastExternalQuotaSweepAt = 0;
+let externalQuotaSweepCount = 0;
+/** 测试用：清空配额表并复位清理节流状态 */
+export function resetExternalQuotaForTests(): void {
+  externalQuota.clear();
+  lastExternalQuotaSweepAt = 0;
+  externalQuotaSweepCount = 0;
+}
+/** 测试用：过期清理全扫次数，用于验证不是每请求固定 O(2000) */
+export function externalQuotaSweepsForTests(): number {
+  return externalQuotaSweepCount;
+}
 export function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
   const now = Date.now();
   const hits = (externalQuota.get(key) ?? []).filter((t) => now - t < windowMs);
@@ -1558,14 +1570,19 @@ export function takeExternalQuota(key: string, limit: number, windowMs = 60_000)
   hits.push(now);
   externalQuota.set(key, hits);
   if (externalQuota.size > 2000) {
-    // 先清过期项（保留原有逻辑）
-    for (const [k, ts] of externalQuota) {
-      if (!ts.some((t) => now - t < windowMs)) externalQuota.delete(k);
+    // 过期清理最多每窗口全扫一次：size>2000 时不再成为每请求固定的 O(2000) 成本。
+    if (now - lastExternalQuotaSweepAt >= windowMs) {
+      lastExternalQuotaSweepAt = now;
+      externalQuotaSweepCount += 1;
+      for (const [k, ts] of externalQuota) {
+        if (!ts.some((t) => now - t < windowMs)) externalQuota.delete(k);
+      }
     }
-    // 过期项清完仍超上限（例如 60s 内出现 >2000 个伪造 IP），按插入序淘汰最旧条目，
-    // 让内存与每次全量遍历都有硬上限；新 key 与老 key 受同一上限约束，不开例外。
+    // 按插入序淘汰最旧条目，但跳过当前 key：否则 churn 会把本次正在计数的配额洗掉，
+    // 攻击者可据此无限重置自己的配额。每请求 size 最多 +1，这里通常只删 1 条，摊还 O(1)。
     for (const k of externalQuota.keys()) {
       if (externalQuota.size <= 2000) break;
+      if (k === key) continue;
       externalQuota.delete(k);
     }
   }

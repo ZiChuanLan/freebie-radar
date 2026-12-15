@@ -797,16 +797,24 @@ function finishLogin(c: Context, profile: LinuxdoProfile, options: LoginFinishOp
       c.header("Retry-After", String(lockedFor));
       return c.json({ error: `尝试次数过多，请 ${Math.ceil(lockedFor / 60)} 分钟后再试`, locked: true, retryAfter: lockedFor }, 429);
     }
+    // 失败表满且无可清条目时 registerPasswordFailure 返回 overflow：本次失败未计入，
+    // 必须显式告知客户端（fail closed），不能按「已计入」返回 401。
+    const overflowResponse = (wait: number) => {
+      c.header("Retry-After", String(wait));
+      return c.json({ error: `尝试人数过多，请 ${Math.ceil(wait / 60)} 分钟后再试`, retryAfter: wait }, 429);
+    };
 
     const row = findLocalUser(username);
     if (!row || !row.password_hash) {
       // 账号不存在也要走一遍真实 scrypt：否则响应时间就是「这个用户名有没有注册」的答案
       await burnPasswordCheck(password);
-      registerPasswordFailure(keys);
+      const overflow = registerPasswordFailure(keys);
+      if (overflow > 0) return overflowResponse(overflow);
       return c.json({ error: "用户名或密码错误" }, 401);
     }
     if (!(await verifyPassword(password, row.password_hash))) {
-      registerPasswordFailure(keys);
+      const overflow = registerPasswordFailure(keys);
+      if (overflow > 0) return overflowResponse(overflow);
       return c.json({ error: "用户名或密码错误" }, 401);
     }
     // 密码正确之后才判封禁：先于校验返回「已停用」等于送一个用户名存在性探针
