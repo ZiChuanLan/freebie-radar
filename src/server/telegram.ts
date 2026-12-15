@@ -43,7 +43,15 @@ export function isPermanentTelegramError(err: unknown): boolean {
  * 统一发送入口：全局 Bot 与个人 Bot 共用一套实现，
  * 区别只在 token / chat_id 从哪来（config 还是 user_push_configs 解密出来的）。
  */
+/** 阻擋含路徑遍歷/查詢/片段/空白字元的 botToken，避免拼入 Telegram API URL 造成路徑注入。 */
+function assertSafeBotToken(token: string): void {
+  if (token && !/^[A-Za-z0-9:_-]+$/.test(token)) {
+    throw new Error("Bot Token 格式非法（不可含路徑、查詢或空白字元）");
+  }
+}
+
 export async function sendTelegramWith(target: TelegramTarget, text: string): Promise<void> {
+  assertSafeBotToken(target.botToken);
   const base = (target.apiBase ?? config.telegramApiBase).replace(/\/+$/, "");
   const url = base + "/bot" + target.botToken + "/sendMessage";
   const init: RequestInit & { dispatcher?: unknown } = {
@@ -84,6 +92,7 @@ export type DetectedChat = { chatId: string; title: string; type: string };
  * 用户只需要先给自己的 Bot 发一句 /start。
  */
 export async function detectTelegramChatIds(botToken: string): Promise<DetectedChat[]> {
+  assertSafeBotToken(botToken);
   const base = config.telegramApiBase.replace(/\/+$/, "");
   const url = base + "/bot" + botToken + "/getUpdates?limit=20&allowed_updates=" + encodeURIComponent('["message","channel_post"]');
   const init: RequestInit & { dispatcher?: unknown } = {
