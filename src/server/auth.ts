@@ -13,8 +13,9 @@ import {
 import { createHttp } from "./http.ts";
 import { randomToken, sha256Base64Url, sha256Hex, signToken, timingSafeEqualStr, verifySignedToken } from "./crypto.ts";
 import { adminHostAllowed, clientAddress, limitClientAction, limitUserAction } from "./security.ts";
-import { burnPasswordCheck, clearPasswordFailures, hashPassword, passwordLockRemaining, registerPasswordFailure, validatePassword, verifyPassword } from "./password.ts";
+import { burnPasswordCheck, clearPasswordFailures, hashPassword, passwordFailureRoom, passwordLockRemaining, registerPasswordFailure, validatePassword, verifyPassword } from "./password.ts";
 import { loginMethodsConfigured, loginWallActive } from "./login-wall.ts";
+import { disconnectPushSession } from "./push-ws.ts";
 import {
   admissionBlocked,
   findLocalUser,
@@ -132,7 +133,10 @@ export function createSession(c: Context, userId: number): void {
 
 export function destroySession(c: Context): void {
   const id = getCookie(c, SESSION_COOKIE);
-  if (id) run("DELETE FROM sessions WHERE id = ?", id);
+  if (id) {
+    run("DELETE FROM sessions WHERE id = ?", id);
+    disconnectPushSession(id);
+  }
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
 }
 
@@ -731,6 +735,8 @@ function finishLogin(c: Context, profile: LinuxdoProfile, options: LoginFinishOp
 
   /** 待补码用户提交邀请码：核销成功才真正建号，避免「先建号再失败」留下空用户 */
   app.post("/api/auth/redeem-invite", async (c) => {
+    const cooled = limitClientAction(c, "redeem-invite", 10, 60_000);
+    if (cooled) return cooled;
     const raw = getCookie(c, PENDING_COOKIE) ?? "";
     const pending = raw ? verifySignedToken<{ profile: LinuxdoProfile }>(raw) : null;
     if (!pending?.profile) return c.json({ error: "注册凭证已过期，请重新登录 LINUX DO", expired: true }, 400);
@@ -746,6 +752,10 @@ function finishLogin(c: Context, profile: LinuxdoProfile, options: LoginFinishOp
 
     const existing = findUserByLinuxdoId(pending.profile.id);
     if (existing) {
+      if (existing.disabled === 1) {
+        deleteCookie(c, PENDING_COOKIE, { path: "/" });
+        return c.json({ error: "该账号已被站点停用" }, 403);
+      }
       // 重复提交：已经建过号就直接登录，别让用户卡在补码页
       createSession(c, existing.id);
       deleteCookie(c, PENDING_COOKIE, { path: "/" });
@@ -787,16 +797,28 @@ function finishLogin(c: Context, profile: LinuxdoProfile, options: LoginFinishOp
       c.header("Retry-After", String(lockedFor));
       return c.json({ error: `尝试次数过多，请 ${Math.ceil(lockedFor / 60)} 分钟后再试`, locked: true, retryAfter: lockedFor }, 429);
     }
+    // 失败表满且无可清条目时 registerPasswordFailure 返回 overflow：本次失败未计入，
+    // 必须显式告知客户端（fail closed），不能按「已计入」返回 401。
+    const overflowResponse = (wait: number) => {
+      c.header("Retry-After", String(wait));
+      return c.json({ error: `尝试人数过多，请 ${Math.ceil(wait / 60)} 分钟后再试`, retryAfter: wait }, 429);
+    };
+    // 满表 fail-closed 必须前移到密码校验之前：否则满表 + 新 key 时正确密码能直接 200 登录，
+    // 错误密码却 429，成为「错误 429 / 正确 200」的可区分 oracle，攻击者可忽略 429 无限猜。
+    const mustWait = passwordFailureRoom(keys);
+    if (mustWait > 0) return overflowResponse(mustWait);
 
     const row = findLocalUser(username);
     if (!row || !row.password_hash) {
       // 账号不存在也要走一遍真实 scrypt：否则响应时间就是「这个用户名有没有注册」的答案
       await burnPasswordCheck(password);
-      registerPasswordFailure(keys);
+      const overflow = registerPasswordFailure(keys);
+      if (overflow > 0) return overflowResponse(overflow);
       return c.json({ error: "用户名或密码错误" }, 401);
     }
     if (!(await verifyPassword(password, row.password_hash))) {
-      registerPasswordFailure(keys);
+      const overflow = registerPasswordFailure(keys);
+      if (overflow > 0) return overflowResponse(overflow);
       return c.json({ error: "用户名或密码错误" }, 401);
     }
     // 密码正确之后才判封禁：先于校验返回「已停用」等于送一个用户名存在性探针

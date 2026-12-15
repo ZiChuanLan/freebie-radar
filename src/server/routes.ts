@@ -15,7 +15,7 @@ import {
 } from "./db.ts";
 import { randomToken } from "./crypto.ts";
 import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed } from "./security.ts";
-import { hashPassword, validateLocalUsername, validatePassword } from "./password.ts";
+import { generateInitialPassword, hashPassword, validateLocalUsername, validatePassword } from "./password.ts";
 import { reconcileSourceCategory, getSourceHints, getManualClassification } from "./source-settings.ts";
 import { getClassificationSettings, readClassificationAudit, saveClassificationSettings } from "./classification-settings.ts";
 import { buildPreferenceProfile, reorderByPreference, SELFHOST_USER_ID } from "./personalize.ts";
@@ -1546,16 +1546,44 @@ let warnedAdminLocked = false;
  * 登录用户 20 次/分钟，访客 8 次/分钟（访客只能按 IP 归并，反代下可能共用，宁可紧一点）。
  */
 const externalQuota = new Map<string, number[]>();
-function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
+/** 测试用：暴露配额表本身，验证 2000 硬上限下的 fail-closed 与过期清理 */
+export const externalQuotaForTests = externalQuota;
+let lastExternalQuotaSweepAt = 0;
+let externalQuotaSweepCount = 0;
+/** 测试用：清空配额表并复位清理节流状态 */
+export function resetExternalQuotaForTests(): void {
+  externalQuota.clear();
+  lastExternalQuotaSweepAt = 0;
+  externalQuotaSweepCount = 0;
+}
+/** 测试用：过期清理全扫次数，用于验证不是每请求固定 O(2000) */
+export function externalQuotaSweepsForTests(): number {
+  return externalQuotaSweepCount;
+}
+export function takeExternalQuota(key: string, limit: number, windowMs = 60_000): number {
   const now = Date.now();
+  const isNewKey = !externalQuota.has(key);
   const hits = (externalQuota.get(key) ?? []).filter((t) => now - t < windowMs);
   if (hits.length >= limit) {
     externalQuota.set(key, hits);
     return Math.max(1, Math.ceil((windowMs - (now - (hits[0] ?? now))) / 1000));
   }
+  // 满表 + 新 key：先按窗口节流全扫过期条目（size 不会再超过 2000，不能等 size>2000）。
+  // 清完仍满则 fail closed：绝不淘汰别的活跃 key，否则伪造 x-forwarded-for 的 churn
+  // 会把活跃登录用户/访客的计数洗掉，配额被无限重置。
+  if (isNewKey && externalQuota.size >= 2000) {
+    if (now - lastExternalQuotaSweepAt >= windowMs) {
+      lastExternalQuotaSweepAt = now;
+      externalQuotaSweepCount += 1;
+      for (const [k, ts] of externalQuota) {
+        if (!ts.some((t) => now - t < windowMs)) externalQuota.delete(k);
+      }
+    }
+    if (externalQuota.size >= 2000) return Math.ceil(windowMs / 1000);
+  }
+  // 已存在的 key（含 hits 全部过期）：原地更新，不增长 size，也不触发满表拒绝。
   hits.push(now);
   externalQuota.set(key, hits);
-  if (externalQuota.size > 2000) externalQuota.clear();
   return 0;
 }
 
@@ -2890,7 +2918,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
   });
 
   app.get("/api/ai/live", (c) => {
-    return c.json({ stats: aiStats() });
+    return c.json({ stats: aiStats({ live: true }) });
   });
   app.patch("/api/ai", async (c) => {
     const body = (await c.req.json().catch(() => null)) as (Partial<AiSettings> & { reviewBeforePush?: boolean }) | null;
@@ -2928,7 +2956,9 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     const limit = Math.min(Math.max(Number(body.limit ?? 200), 1), 2000);
     const mode: BackfillMode =
       body.mode === "recent" || body.mode === "rejected" ? body.mode : "pending";
-    return c.json(await backfillAi(limit, mode));
+    const result = await backfillAi(limit, mode);
+    if (result.alreadyRunning) return c.json(result, 409);
+    return c.json(result);
   });
 
   app.post("/api/ai/reclassify", async (c) => {
@@ -3852,7 +3882,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       const bad = validatePassword(given);
       if (bad) return c.json({ error: bad }, 400);
     }
-    const generated = given ? "" : randomToken(9).replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
+    const generated = given ? "" : generateInitialPassword(12);
     const password = given || generated;
     try {
       if (!setUserPassword(id, await hashPassword(password))) return c.json({ error: "用户不存在" }, 404);
@@ -3985,7 +4015,10 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       limit: items.length,
     });
     c.header("Content-Type", "application/rss+xml; charset=utf-8");
-    c.header("Cache-Control", salt.startsWith("user-") ? "private, no-store" : "public, max-age=300");
+    c.header(
+      "Cache-Control",
+      salt.startsWith("user-") || loginWallActive() ? "private, no-store" : "public, max-age=300",
+    );
     c.header("ETag", etag);
     return c.body(xml);
   }
