@@ -1579,11 +1579,23 @@ export function splitSqlStatements(sql: string): string[] {
       current += "\n";
       continue;
     }
+    if (char === "/" && sql[i + 1] === "*") {
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) i += 1;
+      i += 1;
+      current += " ";
+      continue;
+    }
     if (char === ";") {
-      // CREATE TRIGGER … BEGIN … END; 里的分号不是语句边界
-      if (/^\s*CREATE\s+(TEMP\s+)?TRIGGER\b/i.test(current) && !/\bEND\s*$/i.test(current)) {
-        current += char;
-        continue;
+      // CREATE TRIGGER … BEGIN … END; 里的分号不是语句边界；支援觸發器內含 CASE … END
+      if (/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(current)) {
+        const stripped = current.replace(/'(?:''|[^'])*'/g, "''").replace(/"(?:""|[^"])*"/g, '""');
+        const opens = (stripped.match(/\b(?:BEGIN|CASE)\b/gi) ?? []).length;
+        const closes = (stripped.match(/\bEND\b/gi) ?? []).length;
+        if (opens > closes || !/\bEND\s*$/i.test(current)) {
+          current += char;
+          continue;
+        }
       }
       statements.push(current);
       current = "";
@@ -1693,6 +1705,9 @@ export function migrate(): number {
 export function closeDb(): void {
   db?.close();
   db = null;
+  // 新連線的 total_changes() 與事務深度都會從 0 重啟，不可殘留舊連線計數造成 dbRevision() 凍在 0
+  excludedWriteCount = 0;
+  txDepth = 0;
 }
 
 /**

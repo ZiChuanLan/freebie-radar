@@ -161,6 +161,7 @@ function buildCleanupPlans(cfg: RetentionSettings, iso: (days: number) => string
               AND deleted_at IS NULL
               AND COALESCE(published_at, first_seen_at) < ?`,
       params: [iso(cfg.itemDays)],
+      slice: true,
     },
     {
       label: "过期福利条目",
@@ -171,6 +172,7 @@ function buildCleanupPlans(cfg: RetentionSettings, iso: (days: number) => string
               AND deleted_at IS NULL
               AND COALESCE(published_at, first_seen_at) < ?`,
       params: [iso(cfg.keptDays)],
+      slice: true,
     },
     {
       // 「人工关闭 / 来源不明」的：**软删**而不是 DELETE（审查 R3-P1-1、必改第 1、2 条）。
@@ -213,6 +215,7 @@ function buildCleanupPlans(cfg: RetentionSettings, iso: (days: number) => string
               AND deleted_at IS NULL
               AND COALESCE(published_at, first_seen_at) < ?`,
       params: [iso(cfg.ignoredDays)],
+      slice: true,
     },
     {
       label: "推送日志",
