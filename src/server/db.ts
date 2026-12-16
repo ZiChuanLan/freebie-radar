@@ -1546,14 +1546,8 @@ function isDuplicateColumnError(err: unknown): boolean {
  *
  * 只支持 SQLite 迁移脚本的**常见子集**，不是完整的 SQLite 词法器：
  * - 支持：字符串/标识符引号里的分号（'…' / "…" / `…` / [bracket]）、行注释（-- …）、
- *   以及 CREATE TRIGGER … BEGIN … END 触发器体里的分号（靠「语句以 CREATE TRIGGER 开头
- *   且当前缓冲区不以 END 结尾」判断，遇到 END 后的那个分号才切）。
- * - **不支持**（当前 39 个字符串迁移里均未出现，属于已知边界）：
- *   1. 块注释（slash-star … star-slash）内含分号：这类脚本会被切成 3 段而不是 2 段；
- *   2. 触发器体内带 CASE … END：END 会被误判成触发器结束，`BEGIN … CASE WHEN 1 THEN 2 END;` 提前切断；
- *   3. 触发器体内任何以 END 结尾的中间语句都会被同样误判（不只 CASE）。
- *   真要写这类迁移，请改写成不含分号块注释、触发器内不用 CASE 的形式，或先升级这个函数
- *   （例如数 BEGIN/END 深度）。
+ *   块注释（slash-star … star-slash）、以及 CREATE TRIGGER … BEGIN … END 触发器体里的分号
+ *   与嵌套 CASE … END（统计剥离引号与标识符后的 BEGIN/CASE 与 END 平衡度，遇到配平的 END 后的分号才切）。
  *
  * 导出说明：与 applySqlMigration 同因 —— 生产代码只在本文件内调用，导出给 migration 测试
  * 直接断言切分结果（审查 P1-新-4：CREATE TRIGGER 分支此前零覆盖）。
@@ -1587,9 +1581,13 @@ export function splitSqlStatements(sql: string): string[] {
       continue;
     }
     if (char === ";") {
-      // CREATE TRIGGER … BEGIN … END; 里的分号不是语句边界；支援觸發器內含 CASE … END
+      // CREATE TRIGGER … BEGIN … END; 里的分号不是语句边界；支持触发器内含 CASE … END
       if (/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(current)) {
-        const stripped = current.replace(/'(?:''|[^'])*'/g, "''").replace(/"(?:""|[^"])*"/g, '""');
+        const stripped = current
+          .replace(/'(?:''|[^'])*'/g, "''")
+          .replace(/"(?:""|[^"])*"/g, '""')
+          .replace(/`(?:``|[^`])*`/g, "``")
+          .replace(/\[[^\]]*\]/g, "[]");
         const opens = (stripped.match(/\b(?:BEGIN|CASE)\b/gi) ?? []).length;
         const closes = (stripped.match(/\bEND\b/gi) ?? []).length;
         if (opens > closes || !/\bEND\s*$/i.test(current)) {
@@ -1828,16 +1826,20 @@ function transaction<T>(begin: "BEGIN" | "BEGIN IMMEDIATE", fn: () => T): T {
     else conn.exec(`RELEASE ${savepoint}`);
     return out;
   } catch (err) {
-    if (depth === 0) {
-      conn.exec("ROLLBACK");
-    } else {
-      // 只回滚内层的写入，然后释放这个 savepoint（外层还能继续，也能整体回滚）
-      conn.exec(`ROLLBACK TO ${savepoint}`);
-      conn.exec(`RELEASE ${savepoint}`);
+    try {
+      if (depth === 0) {
+        conn.exec("ROLLBACK");
+      } else {
+        // 只回滚内层的写入，然后释放这个 savepoint（外层还能继续，也能整体回滚）
+        conn.exec(`ROLLBACK TO ${savepoint}`);
+        conn.exec(`RELEASE ${savepoint}`);
+      }
+    } catch {
+      /* 连接可能已在事务内被 closeDb() 关闭，或事务已自动回滚 */
     }
     throw err;
   } finally {
-    txDepth -= 1;
+    if (txDepth > 0) txDepth -= 1;
   }
 }
 
