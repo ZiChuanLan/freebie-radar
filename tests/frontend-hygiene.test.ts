@@ -59,6 +59,55 @@ test("clock：订阅者归零后重新订阅立即刷新 now，避免相对时�
   }
 });
 
+test("clock：2 个订阅者只退订 1 个时保留监听与定时器，退订第 2 个才清理", async () => {
+  const docListeners = new Set<() => void>();
+  const doc = {
+    visibilityState: "visible",
+    addEventListener: (ev: string, cb: () => void) => { if (ev === "visibilitychange") docListeners.add(cb); },
+    removeEventListener: (ev: string, cb: () => void) => { if (ev === "visibilitychange") docListeners.delete(cb); },
+  };
+  let intervalId = 0;
+  let cleared = 0;
+  const restore = stubGlobals({
+    document: doc,
+    setInterval: () => ++intervalId,
+    clearInterval: () => { cleared += 1; },
+  });
+  const origNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  let aNotified = 0;
+  let bNotified = 0;
+  let unsubA: (() => void) | null = null;
+  let unsubB: (() => void) | null = null;
+  try {
+    const clock = (await tsImport("../src/web/src/lib/clock.ts?b8=partial", import.meta.url)) as typeof import("../src/web/src/lib/clock.ts");
+    unsubA = clock.subscribeClock(() => { aNotified += 1; });
+    unsubB = clock.subscribeClock(() => { bNotified += 1; });
+    assert.equal(docListeners.size, 1);
+
+    unsubA();
+    unsubA = null;
+    assert.equal(docListeners.size, 1);
+    assert.equal(cleared, 0);
+    fakeNow += 5_000;
+    for (const cb of docListeners) cb();
+    assert.equal(aNotified, 0);
+    assert.equal(bNotified, 1);
+    assert.equal(clock.getNowSnapshot(), fakeNow);
+
+    unsubB();
+    unsubB = null;
+    assert.equal(docListeners.size, 0);
+    assert.equal(cleared, 1);
+  } finally {
+    if (unsubA) unsubA();
+    if (unsubB) unsubB();
+    Date.now = origNow;
+    restore();
+  }
+});
+
 test("theme：initTheme() 重复调用幂等，不累积重复 matchMedia 监听器", async () => {
   const mediaListeners: Array<() => void> = [];
   const root = { dataset: {} as Record<string, string>, style: { colorScheme: "" } };
@@ -210,6 +259,7 @@ test("UserPushPanel：onBlur 空值/非法输入不保存，有效值才提交",
   assert.equal(numericBlurs.length, 3);
   for (const line of numericBlurs) {
     assert.match(line, /numericSettingOnBlur\(e\.target\.value\)/);
+    assert.match(line, /e\.target\.value = String\(num\(/);
     assert.doesNotMatch(line, /Number\(e\.target\.value\)/);
   }
 });
@@ -220,4 +270,18 @@ test("UserPushPanel：readErrorBody 在非 JSON 错误响应下回落 null，不
   assert.equal(await mod.readErrorBody(nonJson), null);
   const json = { json: async () => ({ error: "配置加载失败" }) } as unknown as Response;
   assert.equal(await mod.readErrorBody(json), "配置加载失败");
+  for (const body of [null, "oops", 42, [], { error: null }, { error: 123 }]) {
+    const weird = { json: async () => body } as unknown as Response;
+    assert.equal(await mod.readErrorBody(weird), null);
+  }
+});
+
+test("PushPanel：numericFieldOnBlur 空值/非法输入返回 null，不把 Number(\"\") 夹到 min", async () => {
+  const mod = (await tsImport("../src/web/src/components/PushPanel.tsx?b8=numfield", import.meta.url)) as typeof import("../src/web/src/components/PushPanel.tsx");
+  assert.equal(mod.numericFieldOnBlur(""), null);
+  assert.equal(mod.numericFieldOnBlur("   "), null);
+  assert.equal(mod.numericFieldOnBlur("abc"), null);
+  assert.equal(mod.numericFieldOnBlur("Infinity"), null);
+  assert.equal(mod.numericFieldOnBlur("0"), 0);
+  assert.equal(mod.numericFieldOnBlur("45"), 45);
 });

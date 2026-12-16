@@ -81,6 +81,13 @@ function Toggle({
   );
 }
 
+/** 失焦/回车提交数值字段：空串或非法输入返回 null（回填当前值、不提交），避免 Number("") 夹到 min 误存。 */
+export function numericFieldOnBlur(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 /** 支持拖动滑杆（松手提交）与直接输入精确数值（失焦/回车提交）。 */
 function NumberField({
   label,
@@ -111,6 +118,11 @@ function NumberField({
     setDraft(clamped);
     if (clamped !== value) onCommit(clamped);
   };
+  const commitInput = (raw: string) => {
+    const parsed = numericFieldOnBlur(raw);
+    if (parsed === null) { setDraft(value); return; }
+    clampAndCommit(parsed);
+  };
 
   return (
     <div className="rounded-lg border border-ink-200 bg-surface-hover px-3.5 py-2.5">
@@ -124,9 +136,9 @@ function NumberField({
             step={step}
             value={draft}
             onChange={(e) => setDraft(Number(e.target.value))}
-            onBlur={(e) => clampAndCommit(Number(e.target.value))}
+            onBlur={(e) => commitInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") clampAndCommit(Number((e.target as HTMLInputElement).value));
+              if (e.key === "Enter") commitInput((e.target as HTMLInputElement).value);
             }}
             className="w-16 rounded-md border border-ink-200 bg-surface px-1.5 py-0.5 text-right font-mono text-[12px] font-semibold tabular-nums text-accent outline-none focus:border-brand"
           />
