@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { test } from "node:test";
 import { Hono } from "hono";
@@ -101,6 +104,12 @@ test("http：超过 maxBytes+4096 的响应流在读取中被立即中止，普�
 });
 
 test("http：POST body 以 @ 开头时按字面发送（--data-raw），不会被当作文件读取", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fr-body-"));
+  const file = join(dir, "secret.txt");
+  writeFileSync(file, "SECRET-FROM-FILE");
+  // @ 必须指向真实存在的文件：--data 会成功读到内容并发出（断言必红），
+  // 用不存在的文件会被 curl exit 26 快速失败后回退 fetch，测试就锁不住修复了。
+  const literal = `@${file}`;
   let received = "";
   const srv = await startLocalServer((req, res) => {
     req.on("data", (chunk: Buffer) => { received += chunk.toString(); });
@@ -113,13 +122,15 @@ test("http：POST body 以 @ 开头时按字面发送（--data-raw），不会�
       const res = await http.raw(`http://127.0.0.1:${srv.port}/echo`, {
         method: "POST",
         headers: { "content-type": "text/plain" },
-        body: "@/etc/passwd\n第二行",
+        body: literal,
       });
       assert.equal(res.body, "ok");
-      assert.equal(received, "@/etc/passwd\n第二行", `disableCurl=${disableCurl}`);
+      assert.equal(received, literal, `disableCurl=${disableCurl}`);
+      assert.equal(received.includes("SECRET-FROM-FILE"), false, `disableCurl=${disableCurl}`);
     }
   } finally {
     await srv.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
