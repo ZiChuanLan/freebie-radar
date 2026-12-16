@@ -382,9 +382,9 @@ export function UserPushPanel({ boot }: { boot: Bootstrap }) {
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify({ botToken: tokenInput.trim() || undefined }),
                   });
-                  const data = (await res.json().catch(() => ({}))) as { error?: string; chats?: typeof detected };
-                  if (!res.ok) notify(data.error ?? t("探测失败"));
+                  if (!res.ok) notify((await readErrorBody(res)) ?? t("探测失败"));
                   else {
+                    const data = (await res.json().catch(() => ({}))) as { chats?: typeof detected };
                     setDetected(data.chats ?? []);
                     notify((data.chats?.length ?? 0) ? t("探测到 {n} 个会话", { n: data.chats!.length }) : t("没探测到会话，先给 Bot 发一句 /start"));
                   }
@@ -463,18 +463,22 @@ export function UserPushPanel({ boot }: { boot: Bootstrap }) {
                 setBusy("test");
                 try {
                   const res = await fetch("/api/me/push/test", { method: "POST" });
-                  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; channel?: string; delivered?: number };
-                  if (data.channel === "app") {
-                    // app 通道的「测试」是真投一帧 notice：0 条连接时服务端回 ok:false，这里不谎报成功
-                    if (data.ok && (data.delivered ?? 0) > 0) {
-                      setTested(true);
-                      notify(t("测试提示已推送到 {n} 台设备", { n: data.delivered ?? 0 }));
-                    } else {
-                      notify(data.error ?? t("App 当前没有在线连接，请先打开 App"));
-                    }
+                  if (!res.ok) {
+                    notify((await readErrorBody(res)) ?? t("发送失败"));
                   } else {
-                    notify(res.ok ? t("测试消息已发出") : (data.error ?? t("发送失败")));
-                    if (res.ok) setTested(true);
+                    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: unknown; channel?: string; delivered?: number };
+                    if (data.channel === "app") {
+                      // app 通道的「测试」是真投一帧 notice：0 条连接时服务端回 ok:false，这里不谎报成功
+                      if (data.ok && (data.delivered ?? 0) > 0) {
+                        setTested(true);
+                        notify(t("测试提示已推送到 {n} 台设备", { n: data.delivered ?? 0 }));
+                      } else {
+                        notify(typeof data.error === "string" ? data.error : t("App 当前没有在线连接，请先打开 App"));
+                      }
+                    } else {
+                      notify(t("测试消息已发出"));
+                      setTested(true);
+                    }
                   }
                   void loadLogs();
                 } catch {
@@ -495,8 +499,12 @@ export function UserPushPanel({ boot }: { boot: Bootstrap }) {
                 try {
                   if (payload.quiet && !window.confirm(t("当前是免打扰时段，仍要发送自己的攒批队列吗？"))) return;
                   const res = await fetch("/api/me/push/flush", { method: "POST" });
-                  const data = (await res.json().catch(() => ({}))) as { sent?: number; queued?: number; error?: string };
-                  notify(res.ok ? t("已发 {sent} 条，队列剩 {queued}", { sent: data.sent ?? 0, queued: data.queued ?? 0 }) : (data.error ?? t("发送失败")));
+                  if (!res.ok) {
+                    notify((await readErrorBody(res)) ?? t("发送失败"));
+                  } else {
+                    const data = (await res.json().catch(() => ({}))) as { sent?: number; queued?: number };
+                    notify(t("已发 {sent} 条，队列剩 {queued}", { sent: data.sent ?? 0, queued: data.queued ?? 0 }));
+                  }
                   await load();
                   void loadLogs();
                 } catch {
@@ -652,7 +660,7 @@ export function UserPushPanel({ boot }: { boot: Bootstrap }) {
               try {
                 const res = await fetch("/api/me/push/preview");
                 if (res.ok) setPreview((await res.json()) as Preview);
-                else notify(((await res.json()) as { error?: string }).error ?? t("试算失败"));
+                else notify((await readErrorBody(res)) ?? t("试算失败"));
               } catch {
                 notify(t("网络异常，试算失败，请重试"));
               } finally {
