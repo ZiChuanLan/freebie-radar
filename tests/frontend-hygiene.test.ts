@@ -293,6 +293,11 @@ async function freePort(): Promise<number> {
   });
 }
 
+// 固定页面语言与时区，避免 CI（en-US / UTC）与本地中文环境行为不一致。
+function newHarnessPage(browserInstance: import("playwright").Browser) {
+  return browserInstance.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+}
+
 async function launchBrowser(): Promise<import("playwright").Browser> {
   const { chromium } = await import("playwright");
   try {
@@ -335,7 +340,7 @@ describe("推送面板组件行为（真实浏览器）", () => {
 
   test("PushPanel NumberField：清空保留空态，blur/Enter 不提交并回填当前值（syncPrePushLimit 真实用法）", async () => {
     assert.ok(browser, "浏览器未启动");
-    const page = await browser.newPage();
+    const page = await newHarnessPage(browser);
     try {
       await page.goto(harnessUrl);
       const input = page.locator("#push-root input[type=number][min='5'][max='60']");
@@ -361,7 +366,7 @@ describe("推送面板组件行为（真实浏览器）", () => {
 
   test("UserPushPanel：三个数值输入清空 blur 回填当前值，不发起 PATCH", async () => {
     assert.ok(browser, "浏览器未启动");
-    const page = await browser.newPage();
+    const page = await newHarnessPage(browser);
     try {
       await page.goto(harnessUrl);
       const fields = [
@@ -388,7 +393,7 @@ describe("推送面板组件行为（真实浏览器）", () => {
   test("UserPushPanel save()：PATCH 错误体为 JSON null / error 非字符串时回落「保存失败」", async () => {
     assert.ok(browser, "浏览器未启动");
     for (const body of ["null", JSON.stringify({ error: 123 })]) {
-      const page = await browser.newPage();
+      const page = await newHarnessPage(browser);
       try {
         await page.addInitScript((raw) => {
           (window as unknown as { __saveResponse?: { status: number; body: string } }).__saveResponse = {
