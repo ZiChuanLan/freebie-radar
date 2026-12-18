@@ -114,6 +114,20 @@ test("clientAddress：TRUST_PROXY=true 时取最右可信反代附加 IP，防�
   assert.equal(await spoofed.text(), "203.0.113.9", "必须取反代附加的最右 IP，而非客户端可伪造的最左 IP");
 });
 
+test("/api/external/search：使用 clientAddress 受 TRUST_PROXY 门控，前置伪造 XFF 无法绕过匿名 8 次限流", async () => {
+  for (let i = 1; i <= 8; i++) {
+    const res = await app.request("/api/external/search?q=test&providers=__none__", {
+      headers: { "x-forwarded-for": `10.0.0.${i}, 198.51.100.77` },
+    });
+    assert.equal(res.status, 200, `第 ${i} 次请求应放行`);
+    await res.text();
+  }
+  const blocked = await app.request("/api/external/search?q=test&providers=__none__", {
+    headers: { "x-forwarded-for": "10.0.0.9, 198.51.100.77" },
+  });
+  assert.equal(blocked.status, 429, "同一真实反代 IP 前置伪造不同 XFF 时第 9 次应命中 429");
+});
+
 test("/api/ingest*：拒绝错误或空令牌并返回 401，合法令牌放行", async () => {
   const bad1 = await app.request("/api/ingest/keywords", { headers: { authorization: "Bearer wrong-token" } });
   assert.equal(bad1.status, 401);

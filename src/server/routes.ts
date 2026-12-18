@@ -14,7 +14,7 @@ import {
   type SqlValue,
 } from "./db.ts";
 import { randomToken, timingSafeEqualStr } from "./crypto.ts";
-import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed } from "./security.ts";
+import { registerSecurity, registerPublicCache, limitUserAction, adminHostAllowed, clientAddress } from "./security.ts";
 import { generateInitialPassword, hashPassword, validateLocalUsername, validatePassword } from "./password.ts";
 import { reconcileSourceCategory, getSourceHints, getManualClassification } from "./source-settings.ts";
 import { getClassificationSettings, readClassificationAudit, saveClassificationSettings } from "./classification-settings.ts";
@@ -4170,8 +4170,8 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
     if (!q) return c.json({ error: "缺少关键词" }, 400);
     if (q.length > 100) return c.json({ error: "关键词过长（100 字符以内）" }, 400);
     const id = identityOf(c);
-    const ip = (c.req.header("x-forwarded-for") ?? "").split(",")[0]?.trim() || "";
-    const key = id.user ? `u${id.user.id}` : ip || "anon";
+    const ip = clientAddress(c);
+    const key = id.user ? `u${id.user.id}` : ip;
     const wait = takeExternalQuota(key, id.user ? 20 : 8);
     if (wait) {
       c.header("Retry-After", String(wait));
