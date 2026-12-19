@@ -53,7 +53,6 @@ void showLoginPrompt(BuildContext context, {required String action, required Voi
 }
 
 /// 可撤销操作后的提示：弹一条带「撤销」按钮的 SnackBar。
-///
 /// 需要「先关页面再弹提示」时用：先把 messenger 抓在手里，pop 之后再调用。
 void showUndoMessageOn(ScaffoldMessengerState messenger, String message, VoidCallback onUndo) {
   messenger.hideCurrentSnackBar();

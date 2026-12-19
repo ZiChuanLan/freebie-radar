@@ -197,7 +197,6 @@ class AndroidPushNotificationHost implements PushNotificationHost {
   }
 
   @override
-  @override
   Future<PendingNotificationAction?> takePendingNotificationAction() async {
     if (!_supported) return null;
     // 原生队列里若有非法项（id<=0 / 空 action），跳过并继续取：直接返回 null 会被
