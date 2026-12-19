@@ -85,8 +85,42 @@ test("ItemView：封面统一 decoding=async，首屏前 4 张免 lazy", () => {
   for (const tag of tags) assert.match(tag, /decoding="async"/, "两处封面都应补 decoding=async");
 });
 
-test("App：fetchChannelsBounded 使用 AbortSignal.any + AbortSignal.timeout", () => {
+test("App：fetchChannelsBounded 不依赖 AbortSignal.any，超时与外部 abort 均返回 null", async () => {
   const src = source("src/web/src/App.tsx");
-  assert.match(src, /AbortSignal\.any\(\[signal, AbortSignal\.timeout\(CHANNELS_TIMEOUT_MS\)\]\)/);
-  assert.doesNotMatch(src, /const timer = setTimeout\(\(\) => ac\.abort\(\), CHANNELS_TIMEOUT_MS\)/, "手写 timer 应已移除");
+  assert.match(src, /new AbortController\(\)/, "应使用 AbortController 而非 AbortSignal.any");
+  assert.doesNotMatch(src, /AbortSignal\.any\(/, "不得依赖 AbortSignal.any（老浏览器会同步抛 TypeError）");
+
+  const { fetchChannelsBounded } = (await tsImport("../src/web/src/App.tsx?issue100=bounded", import.meta.url)) as typeof import("../src/web/src/App.tsx");
+  const g = globalThis as unknown as Record<string, unknown>;
+  const prevFetch = g.fetch;
+  const anyDesc = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+  const payload = { channels: [{ key: "free", label: "免费", categories: ["free"] }], defaultChannels: null, channelsVersion: 1 };
+  const hangingFetch = (_url: unknown, init?: RequestInit) =>
+    new Promise<Response>((_, reject) => {
+      const s = init?.signal;
+      if (s?.aborted) { reject(Object.assign(new Error("aborted"), { name: "AbortError" })); return; }
+      s?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+    });
+  try {
+    // 1) 浏览器没有 AbortSignal.any：仍能正常拿到数据、不抛
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true, writable: true });
+    g.fetch = async () => ({ ok: true, json: async () => payload });
+    const ok = await fetchChannelsBounded();
+    assert.equal(ok?.channels[0]?.key, "free", "无 AbortSignal.any 时仍应返回配置");
+
+    // 2) 超时触发 abort：挂起的 fetch 被中断，返回 null
+    g.fetch = hangingFetch;
+    const timedOut = await fetchChannelsBounded(undefined, 20);
+    assert.equal(timedOut, null, "超时应返回 null");
+
+    // 3) 外部 signal abort 传递：返回 null
+    const ac = new AbortController();
+    g.fetch = hangingFetch;
+    const pending = fetchChannelsBounded(ac.signal, 5000);
+    setTimeout(() => ac.abort(), 10);
+    assert.equal(await pending, null, "外部 abort 应返回 null");
+  } finally {
+    g.fetch = prevFetch;
+    if (anyDesc) Object.defineProperty(AbortSignal, "any", anyDesc);
+  }
 });

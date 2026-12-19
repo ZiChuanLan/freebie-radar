@@ -219,9 +219,17 @@ async function fetchChannels(signal?: AbortSignal): Promise<ChannelsPayload | nu
 const CHANNELS_TIMEOUT_MS = 8000;
 
 /** 带超时的取配置；超时/失败/被 abort 一律返回 null，由调用方落到 error 态并给重试入口。 */
-async function fetchChannelsBounded(signal?: AbortSignal): Promise<ChannelsPayload | null> {
-  const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(CHANNELS_TIMEOUT_MS)]) : AbortSignal.timeout(CHANNELS_TIMEOUT_MS);
-  return fetchChannels(combined);
+export async function fetchChannelsBounded(signal?: AbortSignal, timeoutMs = CHANNELS_TIMEOUT_MS): Promise<ChannelsPayload | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  const relay = () => ac.abort();
+  signal?.addEventListener("abort", relay, { once: true });
+  try {
+    return await fetchChannels(ac.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", relay);
+  }
 }
 
 function Toast({ message }: { message: string | null }) {
@@ -375,6 +383,8 @@ export function App() {
       if (ac.signal.aborted) return;
       if (!data) { setChannelsStatus("error"); return; }
       applyChannels(data);
+    }).catch(() => {
+      if (!ac.signal.aborted) setChannelsStatus("error");
     });
     return () => ac.abort();
   }, [channelsNonce, applyChannels]);
