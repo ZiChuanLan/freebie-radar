@@ -28,6 +28,11 @@ test("useExternalSearch：SSE 在 pagehide 时显式关闭，cleanup 移除监�
   };
   visit(sf);
   assert.ok(pagehideHandler, "pagehide 监听回调里应调用 es.close()");
+  assert.match(src, /addEventListener\("pageshow"/, "应监听 pageshow 以便 bfcache 恢复后重连");
+  assert.match(src, /removeEventListener\("pageshow"/, "cleanup 应移除 pageshow 监听");
+  assert.match(src, /event\.persisted/, "pageshow 仅在 persisted 为真时重订阅");
+  assert.match(src, /setResume\(\(n\) => n \+ 1\)/, "persisted 时应 bump resume 计数");
+  assert.match(src, /\[query, providerKey, skipCache, nonce, resume\]/, "resume 应进入 effect 依赖数组以触发重订阅");
 });
 
 test("OpsPanel：LNA 权限拒绝时区分提示（loopbackPermissionDenied）", async () => {
