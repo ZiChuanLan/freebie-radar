@@ -229,7 +229,13 @@ class AppState extends ChangeNotifier {
     _drainingNotificationActions = true;
     try {
       while (true) {
-        final pending = await _pushHost.takePendingNotificationAction();
+        final PendingNotificationAction? pending;
+        try {
+          pending = await _pushHost.takePendingNotificationAction();
+        } on Object {
+          // 取队列失败（平台异常）：结束本轮 drain，剩余动作留给下次触发
+          break;
+        }
         if (pending == null) break;
         await _runNotificationAction(pending.itemId, pending.action);
       }
@@ -252,7 +258,8 @@ class AppState extends ChangeNotifier {
       if (pending == null) break;
       _openPushItem(pending);
     }
-    await _drainPendingNotificationActions();
+    // 不等 drain：队列里的动作要走网络（每条两次 15s 超时），不能卡住启动首屏
+    unawaited(_drainPendingNotificationActions());
     if (await _pushHost.takeDisabledByUser()) {
       _pushAlertsEnabled = false;
       await prefs.writePushAlertsEnabled(false);
@@ -303,7 +310,7 @@ class AppState extends ChangeNotifier {
     await _syncTaxonomy(force: true);
     _loading = false;
     notifyListeners();
-    await _drainPendingNotificationActions();
+    unawaited(_drainPendingNotificationActions());
   }
 
   /// 登录成功后刷新身份（`isAdmin`、游客隐藏分类都在 bootstrap 里）。
@@ -319,7 +326,8 @@ class AppState extends ChangeNotifier {
     await _syncTaxonomy(force: false);
     notifyListeners();
     await _syncPushAlerts();
-    await _drainPendingNotificationActions();
+    // 登录页 _submitting 等的是 login() 返回，不能被队列动作的网络耗时卡住
+    unawaited(_drainPendingNotificationActions());
   }
 
   /// 发起第三方登录：生成 PKCE 凭据、把 verifier 落盘，返回要交给系统浏览器的地址。

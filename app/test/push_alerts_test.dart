@@ -523,6 +523,75 @@ void main() {
     expect(host.cancelledIds, [11]);
   });
 
+  test('drain 不阻塞启动：队列动作走网络时 start() 立即返回', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 11), fakeItem(id: 12)])..loggedIn = true;
+    final host = NoopPushNotificationHost()
+      ..pendingActions.addAll(const [
+        PendingNotificationAction(itemId: 11, action: 'star'),
+        PendingNotificationAction(itemId: 12, action: 'hide'),
+      ]);
+    api.onItemFetch = (_) => Future<void>.delayed(const Duration(milliseconds: 50));
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+    );
+
+    await state.start();
+    expect(api.patches, isEmpty, reason: 'start() 不能被队列动作的网络耗时卡住');
+    expect(host.cancelledIds, isEmpty, reason: 'drain 还没跑完');
+
+    await waitUntil(() => host.cancelledIds.length == 2);
+    expect(api.patches, [
+      (id: 11, starred: true, read: null, hidden: null),
+      (id: 12, starred: null, read: null, hidden: true),
+    ]);
+  });
+
+  test('drain 不阻塞登录：login() 返回时队列动作还在跑', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 11)])..loggedIn = false;
+    final host = NoopPushNotificationHost()
+      ..pendingActions.add(const PendingNotificationAction(itemId: 11, action: 'star'));
+    api.onItemFetch = (_) => Future<void>.delayed(const Duration(milliseconds: 50));
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore(),
+      pushHost: host,
+    );
+
+    await state.start();
+    expect(host.pendingActions, hasLength(1), reason: '未登录时不能抽干队列');
+
+    await state.login('lan', 'secret');
+    expect(state.isLoggedIn, isTrue);
+    expect(api.patches, isEmpty, reason: 'login() 不能被队列动作卡住');
+    expect(host.cancelledIds, isEmpty, reason: 'drain 还没跑完');
+
+    await waitUntil(() => host.cancelledIds.length == 1);
+    expect(api.patches, [(id: 11, starred: true, read: null, hidden: null)]);
+  });
+
+  test('取队列抛异常时结束本轮 drain，不抛未捕获异常', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 11)])..loggedIn = true;
+    final host = NoopPushNotificationHost()..takePendingActionError = StateError('boom');
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+    );
+
+    await state.start();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(api.patches, isEmpty);
+    expect(host.cancelledIds, isEmpty);
+  });
+
   test('换 baseUrl 清空原生快捷动作队列，旧站点动作不在新站点执行', () async {
     final store = MemoryKeyValueStore();
     final apis = <String, FakeRadarApi>{};
