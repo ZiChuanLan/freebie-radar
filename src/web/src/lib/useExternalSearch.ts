@@ -80,7 +80,14 @@ export function useExternalSearch(
       setError((prev) => prev ?? "");
       es.close();
     };
-    return () => es.close();
+    // 离开页面时显式关掉 SSE，活跃连接会阻止浏览器启用 BFCache
+    const onPageHide = () => es.close();
+    const pageTarget = typeof window !== "undefined" ? window : null;
+    pageTarget?.addEventListener("pagehide", onPageHide);
+    return () => {
+      pageTarget?.removeEventListener("pagehide", onPageHide);
+      es.close();
+    };
   }, [query, providerKey, skipCache, nonce]);
 
   const finished = done !== null || error !== null;
