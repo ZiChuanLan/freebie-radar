@@ -25,6 +25,7 @@ class ItemDetailPage extends StatefulWidget {
     required this.item,
     required this.onChanged,
     this.onOpenUrl,
+    this.onShare,
   });
 
   /// 列表里那一行（摘要被截到 200 字），进页面后再拉一次完整详情。
@@ -33,6 +34,9 @@ class ItemDetailPage extends StatefulWidget {
 
   /// 打开外部链接；测试里注入替身，正式运行时用系统浏览器。
   final Future<bool> Function(String url)? onOpenUrl;
+
+  /// 分享「标题 + 原文链接」；测试里注入替身，正式运行时走系统分享表。
+  final Future<bool> Function(String title, String url)? onShare;
 
   @override
   State<ItemDetailPage> createState() => _ItemDetailPageState();
@@ -176,6 +180,20 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
       } on ApiFailure catch (error) {
         if (mounted) showMessage(context, error.message);
       }
+    }
+  }
+
+  Future<void> _share() async {
+    final url = _item.url?.trim();
+    if (url == null || url.isEmpty) {
+      showMessage(context, '这条没有原文链接');
+      return;
+    }
+    final sharer = widget.onShare ?? shareItem;
+    final ok = await sharer(_item.title, url);
+    if (!mounted) return;
+    if (!ok) {
+      showMessage(context, '没有应用能分享这个链接：\n$url');
     }
   }
 
@@ -546,14 +564,23 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
                 label: '关闭',
                 onTap: _busy ? null : _close,
               ),
+              _actionButton(
+                colors,
+                icon: Icons.share,
+                label: '分享',
+                onTap: _busy ? null : _share,
+              ),
               const SizedBox(width: AppSpace.sm),
               Expanded(
                 child: SizedBox(
                   height: 48,
                   child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                    ),
                     onPressed: _busy ? null : _openOriginal,
                     icon: const Icon(Icons.open_in_new, size: 18),
-                    label: const Text('打开原文'),
+                    label: const Text('打开原文', maxLines: 1, softWrap: false),
                   ),
                 ),
               ),
@@ -578,7 +605,7 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
             ? colors.accent
             : colors.ink500;
     return SizedBox(
-      width: 56,
+      width: 52,
       height: 48,
       child: InkResponse(
         onTap: onTap,

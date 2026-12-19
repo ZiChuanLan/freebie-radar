@@ -199,12 +199,18 @@ class AppState extends ChangeNotifier {
     _lastSeenPushItemId = await prefs.readLastSeenPushItemId();
     _pushHost.setOnOpenItem(_openPushItem);
     _pushHost.setOnDisabledByUser(() => unawaited(setPushAlertsEnabled(false)));
+    _pushHost.setOnNotificationAction(_handleNotificationAction);
     // 冷启动前可能连着点了好几条通知：原生侧是队列，这里按顺序取空，
     // 只取一个会让先点的那条永远打不开。
     while (true) {
       final pending = await _pushHost.takePendingItemId();
       if (pending == null) break;
       _openPushItem(pending);
+    }
+    while (true) {
+      final pending = await _pushHost.takePendingNotificationAction();
+      if (pending == null) break;
+      unawaited(_runNotificationAction(pending.itemId, pending.action));
     }
     if (await _pushHost.takeDisabledByUser()) {
       _pushAlertsEnabled = false;
@@ -526,6 +532,28 @@ class AppState extends ChangeNotifier {
       await _pushHost.cancel(id);
     } on Object {
       // 通知宿主不可用：忽略
+    }
+  }
+
+  void _handleNotificationAction(int id, String action) {
+    unawaited(_runNotificationAction(id, action));
+  }
+
+  /// 通知快捷动作：按 id 取条目后执行收藏 / 关闭，成功后清通知；失败或未登录静默降级。
+  Future<void> _runNotificationAction(int id, String action) async {
+    if (id <= 0 || !isLoggedIn) return;
+    if (action != 'star' && action != 'hide') return;
+    try {
+      final item = await _api.item(id);
+      switch (action) {
+        case 'star':
+          await setStarred(item, true);
+        case 'hide':
+          await setHidden(item, true);
+      }
+      await _cancelPush(id);
+    } on Object {
+      // 未登录 / 权限失效 / 网络或条目不存在：静默降级，不弹提示也不造登录引导
     }
   }
 

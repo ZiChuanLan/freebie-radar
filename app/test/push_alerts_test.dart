@@ -329,4 +329,85 @@ void main() {
     await guest.setRead(fakeItem(id: 43), true);
     expect(host.cancelledIds, [42, 43], reason: '游客只落本地，也要取消本机通知');
   });
+
+  test('通知快捷动作「收藏 / 关闭」：调接口处理并清掉通知，不打开详情', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 42), fakeItem(id: 43)])..loggedIn = true;
+    final host = NoopPushNotificationHost();
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+    );
+    final opened = <int>[];
+    state.pushOpenItems.listen(opened.add);
+    await state.start();
+
+    host.triggerNotificationAction(42, 'star');
+    await waitUntil(() => host.cancelledIds.length == 1);
+    host.triggerNotificationAction(43, 'hide');
+    await waitUntil(() => host.cancelledIds.length == 2);
+
+    expect(api.patches, [
+      (id: 42, starred: true, read: null, hidden: null),
+      (id: 43, starred: null, read: null, hidden: true),
+    ]);
+    expect(host.cancelledIds, [42, 43]);
+    expect(opened, isEmpty);
+  });
+
+  test('通知快捷动作在未登录或条目不存在时静默降级：不写接口也不清通知', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 42)]);
+    final host = NoopPushNotificationHost();
+    final guest = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore(),
+      pushHost: host,
+    );
+    final notices = <String>[];
+    guest.pushNotices.listen(notices.add);
+    await guest.start();
+
+    host.triggerNotificationAction(42, 'star');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(api.patches, isEmpty);
+    expect(host.cancelledIds, isEmpty);
+    expect(notices, isEmpty);
+
+    await guest.login('lan', 'secret');
+    host.triggerNotificationAction(999, 'hide');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(api.patches, isEmpty);
+    expect(host.cancelledIds, isEmpty);
+    expect(notices, isEmpty);
+  });
+
+  test('冷启动待处理的通知快捷动作：启动后按顺序执行并清通知', () async {
+    final api = FakeRadarApi(items: [fakeItem(id: 11), fakeItem(id: 12)])..loggedIn = true;
+    final host = NoopPushNotificationHost()
+      ..pendingActions.addAll(const [
+        PendingNotificationAction(itemId: 11, action: 'star'),
+        PendingNotificationAction(itemId: 12, action: 'hide'),
+      ]);
+    final state = AppState(
+      prefs: LocalPrefs(MemoryKeyValueStore()),
+      baseUrl: 'http://radar.test',
+      apiFactory: (_, _) => api,
+      sessionFactory: (_) => MemorySessionCookieStore('session-1'),
+      pushHost: host,
+    );
+
+    await state.start();
+    await waitUntil(() => host.cancelledIds.length == 2);
+
+    expect(api.patches, [
+      (id: 11, starred: true, read: null, hidden: null),
+      (id: 12, starred: null, read: null, hidden: true),
+    ]);
+    expect(host.cancelledIds, [11, 12]);
+    expect(await host.takePendingNotificationAction(), isNull);
+  });
 }

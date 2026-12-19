@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:radar/api.dart';
 import 'package:radar/app_state.dart';
+import 'package:radar/feedback.dart';
 import 'package:radar/models.dart';
 import 'package:radar/pages/item_detail_page.dart';
 import 'package:radar/storage.dart';
@@ -25,6 +27,7 @@ Future<void> pumpDetail(
   required RadarItem item,
   ItemChanged? onChanged,
   Future<bool> Function(String url)? onOpenUrl,
+  Future<bool> Function(String title, String url)? onShare,
 }) async {
   await tester.pumpWidget(
     AppScope(
@@ -34,6 +37,7 @@ Future<void> pumpDetail(
           item: item,
           onChanged: onChanged ?? (_, {removed = false, restored = false}) {},
           onOpenUrl: onOpenUrl,
+          onShare: onShare,
         ),
       ),
     ),
@@ -232,5 +236,101 @@ void main() {
 
     expect(api.patches.map((p) => p.hidden), [true, false]);
     expect(restoredId, 1);
+  });
+
+  testWidgets('分享按钮：带标题和原文链接调起分享，窄屏下不溢出', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final api = FakeRadarApi(items: [fakeItem()]);
+    final state = await buildState(api);
+    final shared = <({String title, String url})>[];
+
+    await pumpDetail(
+      tester,
+      state: state,
+      item: fakeItem(),
+      onShare: (title, url) async {
+        shared.add((title: title, url: url));
+        return true;
+      },
+    );
+
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+
+    expect(shared, [(title: 'Epic 喜加一：Alan Wake 2', url: 'https://store.epicgames.com/p/alan-wake-2')]);
+  });
+
+  testWidgets('没有原文链接时点分享：提示「这条没有原文链接」且不调用分享', (tester) async {
+    const noUrlItem = RadarItem(
+      id: 1,
+      title: '无链接条目',
+      sourceId: 'epic-free',
+      summary: '只有正文快照。',
+    );
+    final api = FakeRadarApi(items: [noUrlItem]);
+    final state = await buildState(api);
+    var shareCalls = 0;
+
+    await pumpDetail(
+      tester,
+      state: state,
+      item: noUrlItem,
+      onShare: (_, _) async {
+        shareCalls += 1;
+        return true;
+      },
+    );
+
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+
+    expect(shareCalls, 0);
+    expect(find.textContaining('这条没有原文链接'), findsOneWidget);
+  });
+
+  testWidgets('分享失败时不静默，展示提示', (tester) async {
+    final api = FakeRadarApi(items: [fakeItem()]);
+    final state = await buildState(api);
+
+    await pumpDetail(
+      tester,
+      state: state,
+      item: fakeItem(),
+      onShare: (_, _) async => false,
+    );
+
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('没有应用能分享这个链接'), findsOneWidget);
+  });
+
+  test('shareItem 通过 MethodChannel 传 title 与 url', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('top.zichuanlan.radar/share');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async {
+        calls.add(call);
+        return true;
+      },
+    );
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+    );
+
+    final ok = await shareItem('  Epic 喜加一  ', ' https://store.epicgames.com/p/alan-wake-2 ');
+
+    expect(ok, isTrue);
+    expect(calls, hasLength(1));
+    expect(calls.single.method, 'share');
+    expect(calls.single.arguments, {
+      'title': 'Epic 喜加一',
+      'url': 'https://store.epicgames.com/p/alan-wake-2',
+    });
   });
 }
