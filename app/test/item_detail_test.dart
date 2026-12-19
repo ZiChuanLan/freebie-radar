@@ -333,4 +333,38 @@ void main() {
       'url': 'https://store.epicgames.com/p/alan-wake-2',
     });
   });
+
+  // 360 宽、放大字号下动作栏不能纵向溢出：4 字标签（取消收藏/标记已读）曾把
+  // 固定 48 高的 Column 顶出；「打开原文」在 1.3× 起被硬裁。1.2 / 1.3 / 1.5 各验一次。
+  for (final scale in const [1.2, 1.3, 1.5]) {
+    testWidgets('360 宽、$scale× 字号下动作栏不溢出且按钮宽 56', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      final api = FakeRadarApi(items: [fakeItem(starred: true, read: true)]);
+      final state = await buildState(api);
+      await pumpDetail(tester, state: state, item: fakeItem(starred: true, read: true));
+
+      expect(tester.takeException(), isNull, reason: '放大字号下动作栏不应溢出');
+      expect(find.text('取消收藏'), findsOneWidget);
+      expect(find.text('标记已读'), findsOneWidget);
+      final boxes = tester
+          .widgetList<SizedBox>(find.ancestor(of: find.text('取消收藏'), matching: find.byType(SizedBox)))
+          .where((box) => box.width == 56);
+      expect(boxes, isNotEmpty, reason: '动作按钮宽度要保持基线 56');
+
+      // 小动作标签单行省略，不折两行顶高按钮。
+      final starLabel = tester.widget<Text>(find.text('取消收藏'));
+      expect(starLabel.maxLines, 1);
+      expect(starLabel.overflow, TextOverflow.ellipsis);
+
+      // 「打开原文」大字号下不能被硬裁：走 FittedBox 缩放 + ellipsis 兜底。
+      final openLabel = find.text('打开原文');
+      expect(tester.widget<Text>(openLabel).overflow, TextOverflow.ellipsis);
+      expect(tester.getSize(openLabel).width, greaterThan(0));
+    });
+  }
 }

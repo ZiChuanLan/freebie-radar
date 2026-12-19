@@ -580,7 +580,10 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
                     ),
                     onPressed: _busy ? null : _openOriginal,
                     icon: const Icon(Icons.open_in_new, size: 18),
-                    label: const Text('打开原文', maxLines: 1, softWrap: false),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('打开原文', maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis),
+                    ),
                   ),
                 ),
               ),
@@ -591,7 +594,9 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
     );
   }
 
-  /// 竖排小动作：宽 52、热区 48 高，图标 22 + 11 号标签。
+  /// 竖排小动作：宽 56、最小高 48（放大字号时随内容长高，不硬顶出 48），图标 22 + 11 号标签。
+  /// 宽 56 是基线值：4 字标签在 360 宽、1.2× 字号下要排得下，压窄会纵向溢出；
+  /// 标签单行省略，放大字号下不折行。
   Widget _actionButton(
     AppColors colors, {
     required IconData icon,
@@ -605,18 +610,27 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
             ? colors.accent
             : colors.ink500;
     return SizedBox(
-      width: 52,
-      height: 48,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 24,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 2),
-            Text(label, style: AppType.micro.copyWith(color: color)),
-          ],
+      width: 56,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: InkResponse(
+          onTap: onTap,
+          radius: 24,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 22, color: color),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: AppType.micro.copyWith(color: color),
+              ),
+            ],
+          ),
         ),
       ),
     );
