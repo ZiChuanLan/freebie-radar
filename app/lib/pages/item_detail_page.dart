@@ -591,7 +591,7 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
     );
   }
 
-  /// 竖排小动作：宽 56、热区 48 高，图标 22 + 11 号标签。
+  /// 竖排小动作：宽 52、热区 48 高，图标 22 + 11 号标签。
   Widget _actionButton(
     AppColors colors, {
     required IconData icon,
