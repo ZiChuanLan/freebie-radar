@@ -214,7 +214,9 @@ class PushService : Service() {
             // 组里没有其它条目了，汇总条也一起收掉，否则会留一条点开没有内容的空汇总。
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val hasOthers = manager.activeNotifications.any { active ->
-                    active.id != GROUP_SUMMARY_ID && active.notification.group == GROUP_ITEMS
+                    active.id != GROUP_SUMMARY_ID &&
+                        active.id != id &&
+                        active.notification.group == GROUP_ITEMS
                 }
                 if (!hasOthers) manager.cancel(GROUP_SUMMARY_ID)
             }
