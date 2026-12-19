@@ -12,7 +12,7 @@ import {
 } from "./config.ts";
 import { createHttp } from "./http.ts";
 import { randomToken, sha256Base64Url, sha256Hex, signToken, timingSafeEqualStr, verifySignedToken } from "./crypto.ts";
-import { adminHostAllowed, clientAddress, limitClientAction, limitUserAction } from "./security.ts";
+import { adminHostAllowed, clientAddress, isSecureRequest, limitClientAction, limitUserAction } from "./security.ts";
 import { burnPasswordCheck, clearPasswordFailures, hashPassword, passwordFailureRoom, passwordLockRemaining, registerPasswordFailure, validatePassword, verifyPassword } from "./password.ts";
 import { loginMethodsConfigured, loginWallActive } from "./login-wall.ts";
 import { disconnectPushSession } from "./push-ws.ts";
@@ -101,16 +101,6 @@ export type Identity = {
 /* ------------------------------------------------------------------ *
  * 会话
  * ------------------------------------------------------------------ */
-
-function isSecureRequest(c: Context): boolean {
-  const proto = c.req.header("x-forwarded-proto") ?? "";
-  if (proto.split(",")[0]?.trim() === "https") return true;
-  try {
-    return new URL(c.req.url).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
 
 export function createSession(c: Context, userId: number): void {
   const id = randomToken(32);

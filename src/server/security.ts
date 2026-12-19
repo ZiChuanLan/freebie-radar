@@ -46,6 +46,21 @@ export function clientAddress(c: Context): string {
   try { return getConnInfo(c).remote.address ?? "unknown"; } catch { return "unknown"; }
 }
 
+export function isSecureRequest(c: Context): boolean {
+  if (config.trustProxy) {
+    // 与 clientAddress 同口径：仅在信任反代时读取最右协议，防客户端前置伪造
+    const parts = c.req.header("x-forwarded-proto")?.split(",");
+    const proto = parts?.length ? parts[parts.length - 1]?.trim().toLowerCase() : "";
+    if (proto === "https") return true;
+    if (proto === "http") return false;
+  }
+  try {
+    return new URL(c.req.url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function limitUserAction(c: Context, userId: number, action: string, limit = 2, windowMs = 60_000): Response | null {
   const wait = limiter.take(`user:${userId}:${action}`, limit, windowMs);
   if (!wait) return null;
@@ -72,6 +87,19 @@ export function registerSecurity(app: Hono): void {
   installed.add(app);
   app.use("*", secureHeaders({
     referrerPolicy: "no-referrer",
+    // 已由 CSP frame-ancestors 'none' 禁止嵌入，关闭默认的 SAMEORIGIN 避免语义冲突
+    xFrameOptions: false,
+    // HSTS 仅在 HTTPS 上下文下发（见下方中间件），避免本机/内网纯 HTTP 误发
+    strictTransportSecurity: false,
+    xDownloadOptions: false,
+    xPermittedCrossDomainPolicies: false,
+    permissionsPolicy: {
+      camera: [],
+      microphone: [],
+      geolocation: [],
+      payment: [],
+      usb: [],
+    },
     contentSecurityPolicy: {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
@@ -84,6 +112,10 @@ export function registerSecurity(app: Hono): void {
       formAction: ["'self'"],
     },
   }));
+  app.use("*", async (c, next) => {
+    await next();
+    if (isSecureRequest(c)) c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  });
   app.use("*", async (c, next) => {
     const path = c.req.path;
     if (!path.startsWith("/api/") && !path.startsWith("/rss") && path !== "/health") return next();
