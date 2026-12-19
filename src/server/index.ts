@@ -44,7 +44,6 @@ if (loginWallActive()) {
   getSiteFeedToken();
   console.log(`[auth] 登录墙已开启：未登录访客只能看到登录页；/rss.xml 需要站点级 token（来源：${siteFeedTokenSource()}）`);
 }
-if (rerouted) console.log(`[sources] 固定分类已重整 ${rerouted} 条历史资源（未触发 AI 或推送）`);
 // 正则屏蔽命中结果回填：只在「规则指纹变了 / 老库第一次启动」时跑一次（分批，不长时间持锁）。
 // 有一条路径必须等：老库刚迁上来（blocked_items 刚建）时表是空的，这几秒里正则规则会把所有条目放行——
 // 「期间列表沿用表里旧集合」这个理由只在已有集合时成立。所以空表 + 有正则规则时先 await 再 listen；
@@ -123,9 +122,9 @@ if (existsSync(webDistAbs)) {
     "/*",
     serveStatic({
       root: relRoot,
-      // 命中 index.html 的响应必须不缓存，否则发版后浏览器会拿旧 HTML 去请求已删除的旧 JS
+      // 命中 index.html 时要求每次重新校验（no-cache），发版后不会拿到旧 HTML 白屏，同时保留浏览器 BFCache
       onFound: (p, c) => {
-        if (p.endsWith(".html")) c.header("Cache-Control", "no-store, must-revalidate");
+        if (p.endsWith(".html")) c.header("Cache-Control", "no-cache, must-revalidate");
       },
     }),
   );
@@ -134,7 +133,7 @@ if (existsSync(webDistAbs)) {
     serveStatic({
       path: relRoot + "/index.html",
       onFound: (_path, c) => {
-        c.header("Cache-Control", "no-store, must-revalidate");
+        c.header("Cache-Control", "no-cache, must-revalidate");
       },
     }),
   );
