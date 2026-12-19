@@ -198,6 +198,7 @@ class PushService : Service() {
                 .setGroup(GROUP_ITEMS)
                 .setGroupSummary(true)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
                 .setContentIntent(pending)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 @Suppress("DEPRECATION")
@@ -210,6 +211,13 @@ class PushService : Service() {
         fun cancelItem(context: Context, id: Int) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             manager.cancel(id)
+            // 组里没有其它条目了，汇总条也一起收掉，否则会留一条点开没有内容的空汇总。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val hasOthers = manager.activeNotifications.any { active ->
+                    active.id != GROUP_SUMMARY_ID && active.notification.group == GROUP_ITEMS
+                }
+                if (!hasOthers) manager.cancel(GROUP_SUMMARY_ID)
+            }
         }
 
         private fun serviceNotification(context: Context): Notification {
