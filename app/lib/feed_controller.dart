@@ -113,6 +113,15 @@ class FeedController extends ChangeNotifier {
 
   /// 条目被「关闭」后从当前列表里拿掉：服务端对登录用户已经按 hidden 过滤了，
   /// 本地不删的话这一行会一直留在屏幕上，看起来像没生效。
+  /// 撤销「关闭」：把条目按原位置插回列表，total 恢复。
+  void restoreItem(RadarItem item, {int? index}) {
+    if (_items.any((existing) => existing.id == item.id)) return;
+    final at = (index ?? 0).clamp(0, _items.length);
+    _items = [..._items]..insert(at, item);
+    _total += 1;
+    _notify();
+  }
+
   void removeItem(int id) {
     final next = _items.where((item) => item.id != id).toList();
     if (next.length == _items.length) return;

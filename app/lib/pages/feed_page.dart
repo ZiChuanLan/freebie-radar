@@ -209,8 +209,10 @@ class _FeedPageState extends State<FeedPage> {
       MaterialPageRoute<void>(
         builder: (_) => ItemDetailPage(
           item: item,
-          onChanged: (updated, {removed = false}) {
-            if (removed) {
+          onChanged: (updated, {removed = false, restored = false}) {
+            if (restored) {
+              _controller.restoreItem(updated);
+            } else if (removed) {
               _controller.removeItem(updated.id);
             } else {
               _controller.applyItemState(
