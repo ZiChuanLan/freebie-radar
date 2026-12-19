@@ -1422,7 +1422,6 @@ function repairSourceHealthTable(conn: DatabaseSync): void {
   }
 }
 
-/** v56：为 `source_health` 补 `first_fail_at`（连续失败起始时间），重放安全。 */
 /**
  * v58：`source_seed_versions` 缺表自愈。DDL 与 v34 迁移字符串保持一致。
  * uv 已过 34 却缺这张表的半成品库（v34 没跑完/被外部删表）不会再进 v34，
@@ -1438,6 +1437,7 @@ function repairSourceSeedVersionsTable(conn: DatabaseSync): void {
   `);
 }
 
+/** v56：为 `source_health` 补 `first_fail_at`（连续失败起始时间），重放安全。 */
 function repairSourceHealthBackoffColumns(conn: DatabaseSync): void {
   if (!tableExists(conn, "source_health")) repairSourceHealthTable(conn);
   if (tableColumns(conn, "source_health").includes("first_fail_at")) return;
