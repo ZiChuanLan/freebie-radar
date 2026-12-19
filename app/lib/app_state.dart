@@ -218,12 +218,23 @@ class AppState extends ChangeNotifier {
 
   /// 把原生侧冷启动留下的通知快捷动作按顺序执行。未登录时不抽干队列：
   /// bootstrap 失败/会话过期时抽干会永久丢掉动作，等 reload / 登录成功后再 drain。
+  ///
+  /// 顺序 await：多条动作按入队顺序执行，且不并发写接口；单条失败在
+  /// [_runNotificationAction] 内部吞掉，不阻断后续。
+  bool _drainingNotificationActions = false;
+
   Future<void> _drainPendingNotificationActions() async {
     if (!isLoggedIn) return;
-    while (true) {
-      final pending = await _pushHost.takePendingNotificationAction();
-      if (pending == null) break;
-      unawaited(_runNotificationAction(pending.itemId, pending.action));
+    if (_drainingNotificationActions) return;
+    _drainingNotificationActions = true;
+    try {
+      while (true) {
+        final pending = await _pushHost.takePendingNotificationAction();
+        if (pending == null) break;
+        await _runNotificationAction(pending.itemId, pending.action);
+      }
+    } finally {
+      _drainingNotificationActions = false;
     }
   }
 
@@ -371,10 +382,15 @@ class AppState extends ChangeNotifier {
   }
 
   /// 换接口地址：持久化 + 换一套 API/会话/游客偏好。旧站点的状态一律不沿用。
+  ///
+  /// 旧站点排队的通知快捷动作按条目 id 在新站点毫无意义，换站前清空原生队列，
+  /// 避免 reload() 里的 drain 把它们执行到新站点上。
   Future<void> changeBaseUrl(String raw) async {
     final next = AppConfig.normalize(raw);
     if (next.isEmpty || next == _baseUrl) return;
     await _stopPushAlerts();
+    await _pushHost.clearPendingNotificationActions();
+    _queuedPushItemActions.clear();
     _baseUrl = next;
     await prefs.writeBaseUrl(next);
     _rebuildApi();
