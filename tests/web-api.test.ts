@@ -159,5 +159,5 @@ test("全站前端源码不再调用原生 window.confirm / window.prompt（改�
     assert.match(src, /import \{ useConfirm \} from "\.\/ConfirmDialog\.tsx";/, `${rel} 应改用 ConfirmDialog`);
     assert.match(src, /\{confirmDialog\}/, `${rel} 应渲染 confirmDialog`);
   }
-  assert.match(readFileSync(join(root, "App.tsx"), "utf8"), /import \{ Toast \} from "\.\/components\/Toast\.tsx";/, "App 应复用 components/Toast.tsx");
+  assert.match(readFileSync(join(root, "components/ModalHost.tsx"), "utf8"), /import \{ Toast \} from "\.\/Toast\.tsx";/, "ModalHost 应复用 components/Toast.tsx");
 });
