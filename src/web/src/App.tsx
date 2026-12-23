@@ -41,7 +41,7 @@ import {
 } from "lucide-react";
 import { CompactRow, ItemCard, ItemDetailDrawer, QuickBlockModal } from "./components/ItemView.tsx";
 import { CommandPalette, ShortcutsDialog, type CommandItem } from "./components/CommandPalette.tsx";
-import { AdminGate } from "./components/AdminGate.tsx";
+import { AdminGate, AdminStatusBar } from "./components/AdminGate.tsx";
 import { LangSwitch } from "./components/LangSwitch.tsx";
 import { ThemeSwitch } from "./components/ThemeSwitch.tsx";
 import { GlassEffects, SlidingPill } from "./components/GlassEffects.tsx";
@@ -53,7 +53,7 @@ import { SearchPage } from "./components/SearchPage.tsx";
 import { FeedToolbar } from "./components/FeedToolbar.tsx";
 import { ActiveFilters, type FilterKey } from "./components/ActiveFilters.tsx";
 import { SourcePanel } from "./components/SourcePanel.tsx";
-import { ADMIN_AUTH_EVENT, getToken } from "./lib/auth.ts";
+import { ADMIN_AUTH_EVENT, adminAuthHeaders, getToken } from "./lib/auth.ts";
 import { DEFAULT_FEED_STATE, buildFeedQuery, buildStatsQuery, countAdditionalFilters, feedItemsUrl, feedPolicyLabels, feedStateReady, filtersAfterPresetSwitch, inheritedFilterLabels, personalPreferencePaths, personalizeQueryFlag, personalStateAvailable, personalStateWritePath, presetAfterSave, readFeedState, requestPreset, resyncPreset, shouldResyncUrl, tabChannels, writeFeedSearch, type FeedState } from "./lib/feedQuery.ts";
 import { configurationBase, configurationScope, readSearchState, readTab, readWorkspaceScope, searchUrl, tabUrl, type Tab, type WorkspaceScope } from "./lib/navigation.ts";
 import {
@@ -1119,7 +1119,11 @@ export function App() {
     if (!detailId) return;
     const ac = new AbortController();
     setDetailLoading(true); setDetailError(null);
-    fetch(`/api/items/${detailId}${detailPersonalSuffix}`, { signal: ac.signal }).then(async (res) => {
+    fetch(`/api/items/${detailId}${detailPersonalSuffix}`, {
+      signal: ac.signal,
+      // 待复核等非 active 条目的详情只对管理员开放：公开 GET 默认不带 Bearer，管理员打开时显式附带。
+      ...(adminReady && detail && detail.status !== "active" ? { headers: adminAuthHeaders() } : {}),
+    }).then(async (res) => {
       if (!res.ok) throw new Error(t("详情加载失败，请重试"));
       return await res.json() as Item;
     }).then((full) => {
@@ -1133,7 +1137,7 @@ export function App() {
     }).catch((err: unknown) => { if (!ac.signal.aborted) setDetailError(String(err)); })
       .finally(() => { if (!ac.signal.aborted) setDetailLoading(false); });
     return () => ac.abort();
-  }, [detailId, detailNonce, detailPersonalSuffix]);
+  }, [detailId, detailNonce, detailPersonalSuffix, adminReady]);
 
   const patch = useCallback(
     async (id: number, body: Record<string, unknown>) => {
@@ -1887,6 +1891,9 @@ export function App() {
         {/* 主内容区 */}
         <main className={tab === "feed" ? "workspace-content min-w-0 flex-1" : "workspace-content min-w-0 flex-1 px-3.5 py-3.5 sm:px-6 sm:py-5"}>
           {/* 懒加载的面板首次进入时给一个轻量占位，避免整页闪白 */}
+          {(ADMIN_TABS.has(tab) || tab === "admin") && protectedMode && adminReady && (
+            <AdminStatusBar onLogout={() => setAdminAuthed(false)} />
+          )}
           {(ADMIN_TABS.has(tab) || tab === "admin") && <WorkspaceScopeBar
             scope={tab === "rules" || tab === "push" ? effectiveScope : "site"}
             subject={tab === "rules" ? "rules" : tab === "push" ? "push" : "admin"}
@@ -2464,7 +2471,7 @@ export function App() {
                   return;
                 }
                 try {
-                  const res = await fetch(`/api/items/${id}${detailPersonalSuffix}`);
+                  const res = await fetch(`/api/items/${id}${detailPersonalSuffix}`, adminReady ? { headers: adminAuthHeaders() } : undefined);
                   if (res.ok) {
                     const item = (await res.json()) as Item;
                     if (epoch !== overlayEpoch.current) return;
@@ -2640,7 +2647,7 @@ export function App() {
                   return;
                 }
                 try {
-                  const res = await fetch(`/api/items/${id}${detailPersonalSuffix}`);
+                  const res = await fetch(`/api/items/${id}${detailPersonalSuffix}`, adminReady ? { headers: adminAuthHeaders() } : undefined);
                   if (res.ok) {
                     const item = (await res.json()) as Item;
                     if (epoch !== overlayEpoch.current) return;
@@ -2811,7 +2818,7 @@ export function App() {
             const result = await response.json() as { error?: string };
             if (!response.ok) throw new Error(result.error ?? t("保存分类失败"));
             // A fresh detail carries personal state and manual metadata without crossing user/admin scopes.
-            const fullResponse = await fetch(`/api/items/${id}${detailPersonalSuffix}`);
+            const fullResponse = await fetch(`/api/items/${id}${detailPersonalSuffix}`, adminReady ? { headers: adminAuthHeaders() } : undefined);
             if (fullResponse.ok) {
               const full = await fullResponse.json() as Item;
               setDetail((current) => current?.id === id ? full : current);
