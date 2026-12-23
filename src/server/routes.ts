@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
 import { streamSSE } from "hono/streaming";
 import { catalogWithStatus, deleteProvider, exportAllProviders, exportProvider, importProviders, installCatalogEntry, listProviderRows, saveProvider, searchExternal, testProvider } from "./external/index.ts";
+import { resolveRoute } from "./routes/manifest.ts";
 import {
   all,
   get,
@@ -1559,28 +1560,6 @@ function buildItemsQuery(
 
   return { where, params, subKeywords };
 }
-/**
- * 公开读接口白名单：浏览、搜索、导出、健康检查都不需要密码。
- * 其余（推送/推送规则/AI/清理/屏蔽词/订阅/运维/采集）一律需要 ADMIN_TOKEN。
- * 注意：公开站下「个人」写操作走 /api/me/*，不落在这里。
- */
-const PUBLIC_GET_EXACT = new Set([
-  "/api/auth/check",
-  "/api/items",
-  "/api/stats",
-  "/api/sources",
-  "/api/digests",
-  "/api/export",
-  "/api/hot",
-  "/api/taxonomy",
-  "/api/source-quality",
-  "/api/site/bootstrap",
-  "/api/rss",
-  "/api/external/providers",
-]);
-
-/* 外部检索是公开功能：结果不进时间线、不进推送，且路由自带滑动窗口限流。 */
-const PUBLIC_GET_PREFIX = ["/api/items/", "/api/digests/", "/api/external/search"];
 
 let warnedNoAdminToken = false;
 let warnedAdminLocked = false;
@@ -1634,43 +1613,38 @@ export function takeExternalQuota(key: string, limit: number, windowMs = 60_000)
 export function registerApi(app: Hono, options: { upgradeWebSocket?: UpgradeWebSocket } = {}) {
   registerSecurity(app);
   /**
-   * 鉴权分层（顺序即优先级）：
-   *   1. 采集回传：独立 INGEST_TOKEN，自己校验
-   *   2. 登录/站点元信息：公开
-   *   2.5 登录墙（LOGIN_REQUIRED=1）：剩下的所有出口对未登录访客一律 401，
-   *       放行清单见 login-wall.ts 的 loginWallExemptPath——少一个出口就是后门。
+   * 鉴权分层（顺序即优先级，逐条对应 routes/manifest.ts 的清单）：
+   *   1. 自带凭据通道：采集回传（INGEST_TOKEN）/ 个人 Bot（bot token）/ 登录路由 / App WS
+   *      —— 中间件放行，handler 内自校验；放行到这里不等于公开。
+   *   2. 登录墙（LOGIN_REQUIRED=1）：除上一类外，未登录访客一律 401，
+   *      放行清单见 login-wall.ts 的 loginWallExemptPath——少一个出口就是后门。
    *   3. /api/me/*：必须登录，且站点没暂停个人功能
-   *   4. 公开只读 GET
-   *   5. 其余：仅 ADMIN_TOKEN（OAuth 登录不构成管理权限）
+   *   4. 公开只读 GET：manifest 里的精确路径与收紧正则（条目详情/关联、日报/周报存档）
+   *   5. /api/self/*：自建站个人状态写入口（路由内三道闸）
+   *   6. 其余（含 /api/admin/*）：仅 ADMIN_TOKEN（OAuth 登录不构成管理权限）
    */
   app.use("/api/*", async (c, next) => {
     const identity = resolveIdentity(c);
     c.set("identity" as never, identity as never);
     const path = c.req.path;
     const method = c.req.method;
+    const rule = resolveRoute(method, path);
 
-    if (path.startsWith("/api/ingest")) return next();
-    // Bot 接入：与采集回传同理，自己用独立 bot token 鉴权，不走登录墙 / 管理区闸门。
-    // 别把它挪到闸门之后 —— 个人 bot 没有会话，落在那儿会被 401/403 挡死。
-    // 放行到这里不等于公开：handler 里 authenticateBot() 才是真正的门禁。
-    if (path.startsWith("/api/bot/")) return next();
-    if (path.startsWith("/api/auth/") || path === "/api/site/bootstrap") return next();
-    // App 长连接自己校验会话：走到这里会被下面的管理区闸门挡掉（那条只给管理凭据）。
-    if (path === PUSH_WS_PATH) return next();
+    // 自带凭据通道 / 登录自身：登录墙之前放行。Bot 接入尤其不能挪到闸门之后 ——
+    // 个人 bot 没有会话，落在那儿会被 401/403 挡死；放行到这里不等于公开，handler 内 authenticateBot() 才是门禁。
+    if (rule.loginWallExempt) return next();
 
     // 登录墙：未登录访客连读接口都拿不到（管理员用 ADMIN_TOKEN 时不受影响）
     const wall = loginWallReject(c, identity);
     if (wall) return wall;
 
-    if (path.startsWith("/api/me/")) {
+    if (rule.class === "me") {
       if (!identity.user) return c.json({ error: "需要登录", needLogin: true }, 401);
       if (identity.personalSuspended) return c.json({ error: "站点已暂停个人功能" }, 403);
       return next();
     }
 
-    if (method === "GET" && (PUBLIC_GET_EXACT.has(path) || PUBLIC_GET_PREFIX.some((p) => path.startsWith(p)))) {
-      return next();
-    }
+    if (rule.class === "public") return next();
 
     // 自建站的个人状态写入口（/api/self/*）：与 /api/items/* 是两件事。
     // 本分支让自建站的点赞/收藏/标已读按钮恒显示，但那批动作以前写 /api/items/*，
@@ -1686,7 +1660,7 @@ export function registerApi(app: Hono, options: { upgradeWebSocket?: UpgradeWebS
     //   3. 登录墙照旧生效：注意自建站 loginWallActive() 恒为 false，
     //      「上面的 loginWallReject 会挡住匿名者」这句在 selfhost 上不成立，别指望它。
     // 公开站一律 404（不是 403）：不暴露这条路径存在，也不提供跨站写个人状态的入口。
-    if (path.startsWith("/api/self/")) {
+    if (rule.class === "self") {
       if (siteMode !== "selfhost") return c.json({ error: "not found" }, 404);
       if (!(method === "PATCH" || method === "POST" || (method === "GET" && path === "/api/self/preferences"))) {
         return c.json({ error: "not found" }, 404);
