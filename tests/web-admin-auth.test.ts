@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { tsImport } from "tsx/esm/api";
+import ts from "typescript";
 
 function stubGlobals(overrides: Record<string, unknown>): () => void {
   const prev = new Map<string, PropertyDescriptor | undefined>();
@@ -290,4 +291,98 @@ test("AdminGate 状态条提升到所有 ADMIN_TABS 顶层，不再只在 AdminG
   assert.match(gate, /export function AdminStatusBar/);
   assert.equal((gate.match(/已登录管理区/g) ?? []).length, 1, "状态条只定义一次，AdminGate 内不再重复渲染");
   assert.match(gate, /window\.dispatchEvent\(new CustomEvent\(ADMIN_AUTH_EVENT, \{ detail: "logout" \}\)\)/);
+});
+
+test("adminReadHeaders / adminItemReadHeaders：adminReady 才附 Bearer，active 公开详情不附，detail 为空附", async () => {
+  const restore = stubGlobals({ sessionStorage: mockSession() });
+  try {
+    const auth = await loadAuth("admin-read-headers");
+    assert.equal(auth.adminReadHeaders(false), undefined);
+    assert.equal(auth.adminReadHeaders(true), undefined, "没有管理凭据时不构造空 Bearer");
+    auth.setToken("secret");
+    assert.deepEqual(auth.adminReadHeaders(true), { authorization: "Bearer secret" });
+    assert.equal(auth.adminReadHeaders(false), undefined);
+    assert.equal(auth.adminItemReadHeaders(true, "active"), undefined);
+    assert.deepEqual(auth.adminItemReadHeaders(true, "review"), { authorization: "Bearer secret" });
+    assert.deepEqual(auth.adminItemReadHeaders(true, "ignored"), { authorization: "Bearer secret" });
+    assert.deepEqual(auth.adminItemReadHeaders(true, undefined), { authorization: "Bearer secret" }, "detail 为空时也应带管理头");
+    assert.equal(auth.adminItemReadHeaders(false, "review"), undefined);
+  } finally {
+    restore();
+  }
+});
+
+test("selfhost 有密 + loginEnabled：adminReady 时 sources/stats/items 读与 /api/self 写携带同一 ADMIN_TOKEN", async () => {
+  const calls: FetchCall[] = [];
+  const win = mockWindow(mockFetch(calls));
+  const restore = stubGlobals({ sessionStorage: mockSession(), window: win });
+  try {
+    const auth = await loadAuth("selfhost-login-enabled");
+    auth.installAuthFetch();
+    auth.setToken("secret");
+    const readHeaders = auth.adminReadHeaders(true);
+    assert.ok(readHeaders, "adminReady 时读取必须带管理头");
+    for (const url of ["/api/items?preset=verified", "/api/stats", "/api/sources", "/api/items/1"]) {
+      await win.fetch(url, { headers: readHeaders });
+      assert.equal(calls.at(-1)!.headers.get("authorization"), "Bearer secret", `${url} 读应与写入同身份`);
+    }
+    await win.fetch("/api/self/items/1", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ starred: true }),
+    });
+    assert.equal(calls.at(-1)!.headers.get("authorization"), "Bearer secret", "/api/self 写入口自动附带同一凭据");
+    // adminReady=false（匿名公开浏览）：读不附头，既有公开 GET 口径不变
+    const anonHeaders = auth.adminReadHeaders(false);
+    assert.equal(anonHeaders, undefined);
+    await win.fetch("/api/items?preset=verified", anonHeaders ? { headers: anonHeaders } : undefined);
+    assert.equal(calls.at(-1)!.headers.has("authorization"), false, "匿名公开 GET 仍不附 Bearer");
+  } finally {
+    restore();
+  }
+});
+
+test("App 接线：adminReady 时 sources/stats/items 与详情/patch 重拉显式附带管理头，/api/me/* 不带", () => {
+  const src = readFileSync(new URL("../src/web/src/App.tsx", import.meta.url), "utf8");
+  const sf = ts.createSourceFile("App.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const text = (node: ts.Node): string => node.getText(sf);
+  const calls: ts.CallExpression[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) calls.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+
+  const useApiCalls = calls.filter((c) => ts.isIdentifier(c.expression) && c.expression.text === "useApi");
+  for (const [needle, label] of [["/api/stats", "stats"], ["feedItemsUrl", "items"], ["/api/sources", "sources"]] as const) {
+    const call = useApiCalls.find((c) => text(c.arguments[0] ?? c).includes(needle));
+    assert.ok(call, `${label} 的 useApi 调用应存在`);
+    assert.equal(call.arguments[2] ? text(call.arguments[2]) : "", "adminReady", `${label} 读取应把 adminReady 作为显式管理头开关`);
+  }
+
+  const detailFetch = calls.find(
+    (c) => ts.isIdentifier(c.expression) && c.expression.text === "fetch" && text(c.arguments[0] ?? c).includes("/api/items/${detailId}"),
+  );
+  assert.ok(detailFetch, "详情 fetch 应存在");
+  assert.match(text(detailFetch.arguments[1] ?? detailFetch), /headers:\s*detailHeaders/, "详情 fetch 应附带 detailHeaders");
+  const detailEffect = calls.find(
+    (c) => ts.isIdentifier(c.expression) && c.expression.text === "useEffect" && text(c).includes("/api/items/${detailId}"),
+  );
+  assert.ok(detailEffect, "详情 useEffect 应存在");
+  assert.match(text(detailEffect), /adminItemReadHeaders\(adminReady, detail\?\.status\)/, "详情读取应使用 adminItemReadHeaders(adminReady, detail?.status)");
+  assert.match(text(detailEffect.arguments[1] ?? detailEffect), /detail\?\.status/, "详情 effect 依赖应包含 detail?.status");
+
+  const patchCallback = calls.find(
+    (c) => ts.isIdentifier(c.expression) && c.expression.text === "useCallback" && text(c).includes("/api/items/${id}${detailPersonalSuffix}"),
+  );
+  assert.ok(patchCallback, "patch 的 useCallback 应存在");
+  assert.match(text(patchCallback), /adminReadHeaders\(adminReady\)/, "patch 后重拉详情应附带 adminReadHeaders(adminReady)");
+  assert.match(text(patchCallback.arguments[1] ?? patchCallback), /adminReady/, "patch 依赖应包含 adminReady");
+
+  for (const call of calls) {
+    if (!ts.isIdentifier(call.expression) || call.expression.text !== "fetch") continue;
+    const first = text(call.arguments[0] ?? call);
+    if (!first.includes("/api/me")) continue;
+    assert.doesNotMatch(text(call), /adminAuthHeaders|adminReadHeaders|adminItemReadHeaders|Bearer/, `fetch ${first} 不应显式附管理头`);
+  }
 });

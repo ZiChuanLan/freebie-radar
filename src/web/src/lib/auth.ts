@@ -34,6 +34,30 @@ export function adminAuthHeaders(): Record<string, string> {
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
+/**
+ * 管理区已解锁（adminReady）时的显式读取头。
+ * 公开 GET 不再由 installAuthFetch 自动附带 Bearer，但管理员视图需要管理身份：
+ *   - GET /api/sources 的管理字段（consecutive_fails/config 等）只返回给 admin；
+ *   - selfhost 配了 ADMIN_TOKEN 且开启登录时，items/stats 的读取必须与 /api/self/* 写入同身份
+ *     （服务端 globalStateHidden 只放行 adminVerified），否则刷新后个人状态被清零。
+ * adminReady=false（匿名公开浏览）返回 undefined，保持不附头。
+ */
+export function adminReadHeaders(adminReady: boolean): Record<string, string> | undefined {
+  if (!adminReady) return undefined;
+  const headers = adminAuthHeaders();
+  return Object.keys(headers).length ? headers : undefined;
+}
+
+/**
+ * 条目详情的显式管理头：待复核/已关闭等非 active 条目只对管理员开放。
+ * detail 尚未加载（undefined）时也附带，避免深链先拿到 404；active 公开详情不附。
+ */
+export function adminItemReadHeaders(adminReady: boolean, status?: string): Record<string, string> | undefined {
+  if (!adminReady || status === "active") return undefined;
+  const headers = adminAuthHeaders();
+  return Object.keys(headers).length ? headers : undefined;
+}
+
 let installed = false;
 export const ADMIN_AUTH_EVENT = "radar-admin-auth-change";
 
