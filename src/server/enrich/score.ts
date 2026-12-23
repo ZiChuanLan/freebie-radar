@@ -243,5 +243,8 @@ export function combineScore(
   const base = knownWeight > 0 ? weighted / knownWeight : 50;
 
   const { factor, notes } = penaltyFactor(ctx.title ?? "", ctx.summary ?? "", ctx.category);
-  return { total: clamp(Math.round(base * factor)), ...dims, penalty: factor, notes };
+  // 兑换码能在领券页立刻验证「真有这福利」，在可验证性维度之外再给确定性加分，
+  // 不动全局权重：避免影响无码条目的既有分数校准口径。
+  const codeBonus = ctx.codes?.length ? 10 : 0;
+  return { total: clamp(Math.round(base * factor) + codeBonus), ...dims, penalty: factor, notes };
 }

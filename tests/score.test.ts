@@ -13,6 +13,7 @@ import {
   penaltyFactor,
   proofScore,
   qualityScore,
+  SCORE_WEIGHTS,
 } from "../src/server/enrich/score.ts";
 
 migrate();
@@ -53,6 +54,15 @@ test("评分维度：可验证性——兑换码与限量信号加分", () => {
   const plain = proofScore("某网盘会员");
   assert.ok(proofScore("某网盘会员", ["ABCD-1234"]) > plain, "含兑换码应更高");
   assert.ok(proofScore("限量 100 个名额，先到先得") > plain, "限量/名额应更高");
+});
+
+test("评分口径：含兑换码的综合分显著高于无码同款，且权重合计为 1", () => {
+  const weights = Object.values(SCORE_WEIGHTS).reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(weights - 1) < 1e-9);
+  const ctx = { title: "某免费会员领取", publishedAt: new Date().toISOString(), sourceId: "src-code-test" };
+  const without = combineScore(60, "free", true, 4, "freebie", ctx).total;
+  const withCode = combineScore(60, "free", true, 4, "freebie", { ...ctx, codes: ["ABCD-1234"] }).total;
+  assert.ok(withCode - without >= 10, `含码应至少高 10 分，实际 ${withCode - without}`);
 });
 
 test("评分惩罚：疑问求助与引流话术各自打折，且可叠加", () => {
