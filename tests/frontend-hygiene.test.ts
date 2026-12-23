@@ -500,7 +500,7 @@ describe("推送面板组件行为（真实浏览器）", () => {
       rssToken: "rss-harness",
       disabled: false,
     },
-    onboarding: { enabled: false, title: "", content: "", showGuideCards: false, version: 1 },
+    onboarding: { enabled: false, title: "", content: "", showGuideCards: false, version: 1, tourEnabled: false },
     features: { rss: true, userPush: true },
     guestHiddenCategories: [],
   };
