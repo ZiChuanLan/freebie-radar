@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import {
+  adminAlias,
   BACKOFF_THRESHOLD_FAILS,
   BUILTIN_SOURCE_IDS,
   DEFAULT_CHANNELS,
@@ -229,13 +230,13 @@ export function registerAdminRoutes(app: Hono) {
   });
 
   // ---- 频道配置（写接口需管理权限；读走公开的 /api/taxonomy）----
-  app.put("/api/channels", async (c) => {
+  adminAlias(app, "put", "/api/channels", async (c) => {
     const body = await c.req.json().catch(() => null);
     const result = saveChannels(body);
     if (!result.ok) return c.json({ error: result.error, ...(result.version === undefined ? {} : { version: result.version }) }, result.conflict ? 409 : 400);
     return c.json({ channels: result.channels, defaultChannels: DEFAULT_CHANNELS, version: result.version });
   });
-  app.post("/api/channels/reset", async (c) => {
+  adminAlias(app, "post", "/api/channels/reset", async (c) => {
     const body = await c.req.json().catch(() => null);
     const result = resetChannels(body);
     if (!result.ok) return c.json({ error: result.error, ...(result.version === undefined ? {} : { version: result.version }) }, result.conflict ? 409 : 400);
@@ -278,11 +279,11 @@ export function registerAdminRoutes(app: Hono) {
     }
   };
 
-  app.get("/api/block-rules", (c) => {
+  adminAlias(app, "get", "/api/block-rules", (c) => {
     return c.json({ ...blockRuleStats(), blockedItems: blockedItemCount(), rebuilding: blockRebuildInFlight() });
   });
 
-  app.post("/api/block-rules", async (c) => {
+  adminAlias(app, "post", "/api/block-rules", async (c) => {
     const body = (await c.req.json().catch(() => null)) as {
       pattern?: string;
       mode?: string;
@@ -321,7 +322,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ ok: true, blocklistRebuild });
   });
 
-  app.patch("/api/block-rules/:id", async (c) => {
+  adminAlias(app, "patch", "/api/block-rules/:id", async (c) => {
     const id = Number(c.req.param("id"));
     const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
     if (typeof body.enabled !== "boolean") return c.json({ error: "enabled required" }, 400);
@@ -330,14 +331,14 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ ok: true, blocklistRebuild });
   });
 
-  app.delete("/api/block-rules/:id", async (c) => {
+  adminAlias(app, "delete", "/api/block-rules/:id", async (c) => {
     run("DELETE FROM block_rules WHERE id = ?", Number(c.req.param("id")));
     const blocklistRebuild = await rebuildBlockedNow("删除规则");
     return c.json({ ok: true, blocklistRebuild });
   });
 
   // ---- 数据源管理与手动触发 ----
-  app.get("/api/sources", (c) => {
+  adminAlias(app, "get", "/api/sources", (c) => {
     const isAdmin = identityOf(c).isAdmin;
     const sourceRows = all<Record<string, unknown>>("SELECT * FROM sources ORDER BY id");
     const stats = all<{ source_id: string; n: number; last_published: string | null }>(
@@ -373,7 +374,7 @@ export function registerAdminRoutes(app: Hono) {
     });
   });
 
-  app.post("/api/sources", async (c) => {
+  adminAlias(app, "post", "/api/sources", async (c) => {
     const body = (await c.req.json().catch(() => null)) as {
       name?: string;
       url?: string;
@@ -408,7 +409,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ ok: true, id, summary });
   });
 
-  app.patch("/api/sources/:id", async (c) => {
+  adminAlias(app, "patch", "/api/sources/:id", async (c) => {
     const id = c.req.param("id");
     const existing = get<{ id: string; kind: string; config: string }>("SELECT id, kind, config FROM sources WHERE id = ?", id);
     if (!existing) return c.json({ error: "source not found" }, 404);
@@ -515,14 +516,14 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ ok: true, reclassified });
   });
 
-  app.delete("/api/sources/:id", (c) => {
+  adminAlias(app, "delete", "/api/sources/:id", (c) => {
     const id = c.req.param("id");
     const res = deleteCustomSource(id);
     if (!res.ok) return c.json({ error: res.error }, 400);
     return c.json({ ok: true });
   });
 
-  app.post("/api/sources/:id/collect", async (c) => {
+  adminAlias(app, "post", "/api/sources/:id/collect", async (c) => {
     const id = c.req.param("id");
     const src = get<{ id: string; kind: string }>("SELECT id, kind FROM sources WHERE id = ?", id);
     if (!src) return c.json({ error: "source not found" }, 404);
@@ -536,11 +537,11 @@ export function registerAdminRoutes(app: Hono) {
   });
 
   // ---- VPS Cookie 托管与执行器状态（受 ADMIN_TOKEN 保护，不返回明文 Cookie）----
-  app.get("/api/cookies", (c) => {
+  adminAlias(app, "get", "/api/cookies", (c) => {
     return c.json(toPublicCookieStatus());
   });
 
-  app.patch("/api/cookies", async (c) => {
+  adminAlias(app, "patch", "/api/cookies", async (c) => {
     const body = (await c.req.json().catch(() => null)) as {
       runnerUrl?: string;
       xhsProxy?: string;
@@ -554,7 +555,7 @@ export function registerAdminRoutes(app: Hono) {
     }
   });
 
-  app.post("/api/cookies/test-runner", async (c) => {
+  adminAlias(app, "post", "/api/cookies/test-runner", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { runnerUrl?: string };
     const url = (body.runnerUrl ?? getCookieSettings().runnerUrl).replace(/\/+$/, "");
     if (!url) return c.json({ ok: false, error: "未配置执行器地址" }, 400);
@@ -568,7 +569,7 @@ export function registerAdminRoutes(app: Hono) {
   });
 
   /* ---- 外部工具入口（独立项目，雷达只做链接，不参与其逻辑） ---- */
-  app.get("/api/external-tools", (c) =>
+  adminAlias(app, "get", "/api/external-tools", (c) =>
     c.json({ epicClaimer: config.epicClaimerUrl ? { url: config.epicClaimerUrl } : null }),
   );
 
@@ -588,7 +589,7 @@ export function registerAdminRoutes(app: Hono) {
     }
   };
 
-  app.get("/api/runs", (c) => {
+  adminAlias(app, "get", "/api/runs", (c) => {
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50), 1), 200);
     const runs = all<Record<string, unknown>>("SELECT * FROM runs ORDER BY id DESC LIMIT ?", limit).map((row) => ({
       ...row,
@@ -598,7 +599,7 @@ export function registerAdminRoutes(app: Hono) {
   });
 
   // ---- 订阅 ----
-  app.get("/api/subscriptions", (c) => {
+  adminAlias(app, "get", "/api/subscriptions", (c) => {
     const rows = all<{ id: number; keyword: string; created_at: string; last_hit_at: string | null }>(
       "SELECT id, keyword, created_at, last_hit_at FROM subscriptions ORDER BY keyword",
     );
@@ -606,7 +607,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ subscriptions: rows, activeItems: hits });
   });
 
-  app.post("/api/subscriptions", async (c) => {
+  adminAlias(app, "post", "/api/subscriptions", async (c) => {
     const body = (await c.req.json().catch(() => null)) as { keyword?: string } | null;
     const keyword = (body?.keyword ?? "").trim();
     if (!keyword || keyword.length > 40) return c.json({ error: "keyword 必填且不超过 40 字" }, 400);
@@ -621,7 +622,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ subscriptions: rows });
   });
 
-  app.delete("/api/subscriptions/:id", (c) => {
+  adminAlias(app, "delete", "/api/subscriptions/:id", (c) => {
     run("DELETE FROM subscriptions WHERE id = ?", Number(c.req.param("id")));
     const rows = all<{ id: number; keyword: string; created_at: string; last_hit_at: string | null }>(
       "SELECT id, keyword, created_at, last_hit_at FROM subscriptions ORDER BY keyword",
@@ -630,7 +631,7 @@ export function registerAdminRoutes(app: Hono) {
   });
 
   // ---- 推送设置 / 预览 / 记录 ----
-  app.get("/api/push", (c) => {
+  adminAlias(app, "get", "/api/push", (c) => {
     const s = getPushSettings();
     return c.json({
       settings: s,
@@ -642,7 +643,7 @@ export function registerAdminRoutes(app: Hono) {
     });
   });
 
-  app.patch("/api/push", async (c) => {
+  adminAlias(app, "patch", "/api/push", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Partial<PushSettings> | null;
     if (!body) return c.json({ error: "无效的请求体" }, 400);
     const settings = savePushSettings(body);
@@ -654,7 +655,7 @@ export function registerAdminRoutes(app: Hono) {
    * ---------------------------------------------------------------- */
 
   // 云端提示词：配置与最近一次同步状态；POST 立即拉取一次
-  app.get("/api/ai/prompt-sync", (c) =>
+  adminAlias(app, "get", "/api/ai/prompt-sync", (c) =>
     c.json({
       configured: promptSyncConfigured(),
       urls: { system: config.promptUrl ? "set" : "", extra: config.promptExtraUrl ? "set" : "" },
@@ -662,9 +663,9 @@ export function registerAdminRoutes(app: Hono) {
       state: readSyncState(),
     }),
   );
-  app.post("/api/ai/prompt-sync", async (c) => c.json(await syncPromptsNow()));
+  adminAlias(app, "post", "/api/ai/prompt-sync", async (c) => c.json(await syncPromptsNow()));
 
-  app.get("/api/ai", (c) => {
+  adminAlias(app, "get", "/api/ai", (c) => {
     const aiS = getAiSettings();
     const pushS = getPushSettings();
     return c.json({
@@ -678,10 +679,10 @@ export function registerAdminRoutes(app: Hono) {
     });
   });
 
-  app.get("/api/ai/live", (c) => {
+  adminAlias(app, "get", "/api/ai/live", (c) => {
     return c.json({ stats: aiStats({ live: true }) });
   });
-  app.patch("/api/ai", async (c) => {
+  adminAlias(app, "patch", "/api/ai", async (c) => {
     const body = (await c.req.json().catch(() => null)) as (Partial<AiSettings> & { reviewBeforePush?: boolean }) | null;
     if (!body) return c.json({ error: "无效的请求体" }, 400);
     if (typeof body.reviewBeforePush === "boolean") {
@@ -696,14 +697,14 @@ export function registerAdminRoutes(app: Hono) {
     });
   });
 
-  app.post("/api/ai/test", async (c) => {
+  adminAlias(app, "post", "/api/ai/test", async (c) => {
     // 不传 body 表示「用已保存的配置测一下」；传了却不是对象是调用方写错了。
     const body = await readJsonObject(c);
     if (body === null) return c.json({ error: "无效的请求体" }, 400);
     return c.json(await testAiConnection(body as Partial<AiSettings>));
   });
 
-  app.post("/api/ai/models", async (c) => {
+  adminAlias(app, "post", "/api/ai/models", async (c) => {
     // 探测必须由调用方显式给出目标地址：非对象乃至空 body 都回 400，
     // 而不是当成空配置去外呼已保存的端点。
     const body = await readJsonObject(c, { allowEmpty: false });
@@ -711,7 +712,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json(await listAvailableModels(body as Partial<AiSettings>));
   });
 
-  app.post("/api/ai/backfill", async (c) => {
+  adminAlias(app, "post", "/api/ai/backfill", async (c) => {
     const body = await readJsonObject(c);
     if (body === null) return c.json({ error: "无效的请求体" }, 400);
     const limit = Math.min(Math.max(Number(body.limit ?? 200), 1), 2000);
@@ -722,7 +723,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json(result);
   });
 
-  app.post("/api/ai/reclassify", async (c) => {
+  adminAlias(app, "post", "/api/ai/reclassify", async (c) => {
     const body = await readJsonObject(c);
     if (body === null) return c.json({ error: "无效的请求体" }, 400);
     const scope = body.scope === "all" ? "all" : "other";
@@ -792,7 +793,7 @@ export function registerAdminRoutes(app: Hono) {
     return c.json(reclassifyStoredItems("all", { sourceId, afterId, batchSize }));
   });
 
-  app.post("/api/ai/dedup", async (c) => {
+  adminAlias(app, "post", "/api/ai/dedup", async (c) => {
     const body = await readJsonObject(c);
     if (body === null) return c.json({ error: "无效的请求体" }, 400);
     const limit = Math.min(Math.max(Number(body.limit ?? 80), 10), 200);
@@ -802,22 +803,22 @@ export function registerAdminRoutes(app: Hono) {
    * 数据保留：过期条目、推送日志、日报的自动清理
    * ---------------------------------------------------------------- */
 
-  app.get("/api/retention", (c) => {
+  adminAlias(app, "get", "/api/retention", (c) => {
     return c.json({ settings: getRetention(), counts: itemCounts() });
   });
 
-  app.patch("/api/retention", async (c) => {
+  adminAlias(app, "patch", "/api/retention", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Partial<RetentionSettings> | null;
     if (!body) return c.json({ error: "无效的请求体" }, 400);
     return c.json({ settings: saveRetention(body), counts: itemCounts() });
   });
 
-  app.post("/api/retention/preview", (c) => {
+  adminAlias(app, "post", "/api/retention/preview", (c) => {
     // 只统计不删，让用户先看清会清掉多少
     return c.json(runCleanup(getRetention(), true));
   });
 
-  app.post("/api/retention/run", (c) => {
+  adminAlias(app, "post", "/api/retention/run", (c) => {
     const report = runCleanup(getRetention(), false);
     return c.json({ ...report, counts: itemCounts() });
   });
@@ -829,7 +830,7 @@ export function registerAdminRoutes(app: Hono) {
    * 软删取代物理删除的前提是「能恢复」——没有这条查询，deleted_at 非空的行就是既
    * 看不见也找不回的垃圾。列表按软删时间倒序，只给摘要字段（正文/原帖链接走详情）。
    */
-  app.get("/api/retention/soft-deleted", (c) => {
+  adminAlias(app, "get", "/api/retention/soft-deleted", (c) => {
     const limit = Math.min(Math.max(Math.floor(Number(c.req.query("limit") ?? 50)), 1), 200);
     const offset = Math.max(Math.floor(Number(c.req.query("offset") ?? 0)), 0);
     const total = get<{ n: number }>("SELECT COUNT(*) AS n FROM items WHERE deleted_at IS NOT NULL")?.n ?? 0;
@@ -850,7 +851,7 @@ export function registerAdminRoutes(app: Hono) {
    * 只清 deleted_at 会让它立刻以 ignored 的身份回到「已关闭」视图——对用户来说等于没恢复。
    * 恢复是管理动作（需要管理员），与「用户自己点恢复」的 /api/items 路径语义一致。
    */
-  app.post("/api/retention/restore", async (c) => {
+  adminAlias(app, "post", "/api/retention/restore", async (c) => {
     const body = await jsonObject<{ ids?: unknown }>(c);
     if (!Array.isArray(body.ids) || !body.ids.length) return c.json({ error: "ids 必填" }, 400);
     if (body.ids.length > 200) return c.json({ error: "单次最多 200 条" }, 400);
@@ -872,21 +873,21 @@ export function registerAdminRoutes(app: Hono) {
     return c.json({ ok: true, restored: Number(info.changes ?? 0), counts: itemCounts() });
   });
 
-  app.get("/api/push/preview", (c) => {
+  adminAlias(app, "get", "/api/push/preview", (c) => {
     return c.json(previewPush(Math.min(Math.max(Number(c.req.query("limit") ?? 6), 1), 12)));
   });
 
-  app.get("/api/push/log", (c) => {
+  adminAlias(app, "get", "/api/push/log", (c) => {
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 30), 1), 100);
     return c.json({ logs: recentPushLog(limit) });
   });
 
-  app.post("/api/push/flush", async (c) => {
+  adminAlias(app, "post", "/api/push/flush", async (c) => {
     const sent = await flushBatch(true);
     return c.json({ ok: true, sent, queued: queueSize() });
   });
 
-  app.post("/api/push/test", async (c) => {
+  adminAlias(app, "post", "/api/push/test", async (c) => {
     if (!pushEnabled || config.pushChannel !== "telegram" || !config.telegramBotToken || !config.telegramChatId) {
       return c.json({ error: "Telegram 推送未启用或缺少凭据" }, 400);
     }

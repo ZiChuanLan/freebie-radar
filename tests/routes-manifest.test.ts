@@ -267,3 +267,138 @@ test("ingest 通道：无/错 INGEST_TOKEN 被 handler 拒绝，正确 token 正
   const keywordsAnon = await app.request("/api/ingest/keywords");
   assert.equal(keywordsAnon.status, 401);
 });
+
+/* ------------------------------------------------------------------ *
+ * 4. /api/admin/* 规范别名：同 handler 同响应，旧路径兼容期保留
+ * ------------------------------------------------------------------ */
+
+test("规范别名与旧路径同响应（GET 类），且两者都要求管理凭据", async () => {
+  const pairs: Array<[string, string]> = [
+    ["/api/ai", "/api/admin/ai"],
+    ["/api/ai/live", "/api/admin/ai/live"],
+    ["/api/ai/prompt-sync", "/api/admin/ai/prompt-sync"],
+    ["/api/push", "/api/admin/push"],
+    ["/api/push/preview", "/api/admin/push/preview"],
+    ["/api/push/log", "/api/admin/push/log"],
+    ["/api/retention", "/api/admin/retention"],
+    ["/api/retention/soft-deleted", "/api/admin/retention/soft-deleted"],
+    ["/api/runs", "/api/admin/runs"],
+    ["/api/cookies", "/api/admin/cookies"],
+    ["/api/external-tools", "/api/admin/external-tools"],
+    ["/api/block-rules", "/api/admin/block-rules"],
+    ["/api/subscriptions", "/api/admin/subscriptions"],
+    ["/api/sources", "/api/admin/sources"],
+    ["/api/external/providers", "/api/admin/external/providers"],
+    ["/api/external/providers/config", "/api/admin/external/providers/config"],
+    ["/api/external/providers/export", "/api/admin/external/providers/export"],
+    ["/api/external/catalog", "/api/admin/external/catalog"],
+  ];
+  for (const [legacy, canonical] of pairs) {
+    const viaLegacy = await app.request(legacy, { headers: admin });
+    const viaCanonical = await app.request(canonical, { headers: admin });
+    assert.equal(viaLegacy.status, 200, `旧路径 ${legacy} 应 200，实际 ${viaLegacy.status}`);
+    assert.equal(viaCanonical.status, 200, `规范别名 ${canonical} 应 200，实际 ${viaCanonical.status}`);
+    const stripVolatile = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(stripVolatile);
+      if (value && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          if (k === "serverNow" || k === "serverTime" || k === "uptime") continue;
+          out[k] = stripVolatile(v);
+        }
+        return out;
+      }
+      return value;
+    };
+    assert.deepEqual(stripVolatile(await viaCanonical.json()), stripVolatile(await viaLegacy.json()), `${canonical} 与 ${legacy} 必须同一 handler 同响应`);
+
+    const anon = await app.request(canonical);
+    assert.ok(anon.status === 401 || anon.status === 403, `匿名 ${canonical} 应 401/403，实际 ${anon.status}`);
+    const member = await app.request(canonical, { headers: { cookie: memberCookie } });
+    assert.ok(member.status === 401 || member.status === 403, `登录用户 ${canonical} 应 401/403，实际 ${member.status}`);
+  }
+});
+
+test("公开旧路径与规范别名口径不同：GET /api/sources、/api/external/providers 公开，别名必须管理员", async () => {
+  for (const [legacy, canonical] of [
+    ["/api/sources", "/api/admin/sources"],
+    ["/api/external/providers", "/api/admin/external/providers"],
+  ] as const) {
+    const pub = await app.request(legacy);
+    assert.equal(pub.status, 200, `${legacy} 仍是公开读`);
+    const memberLegacy = await app.request(legacy, { headers: { cookie: memberCookie } });
+    assert.equal(memberLegacy.status, 200, `登录用户读 ${legacy} 照旧 200`);
+    const anonAlias = await app.request(canonical);
+    assert.ok(anonAlias.status === 401 || anonAlias.status === 403, `匿名 ${canonical} 必须 401/403，实际 ${anonAlias.status}`);
+    const memberAlias = await app.request(canonical, { headers: { cookie: memberCookie } });
+    assert.ok(memberAlias.status === 401 || memberAlias.status === 403, `登录用户 ${canonical} 必须 401/403，实际 ${memberAlias.status}`);
+  }
+});
+
+test("规范别名覆盖写端点：匿名/登录用户 401/403，bot 与 ingest 凭据也不认", async () => {
+  const writes: Array<[string, string]> = [
+    ["POST", "/api/admin/ai/reclassify"],
+    ["POST", "/api/admin/ai/backfill"],
+    ["POST", "/api/admin/ai/dedup"],
+    ["PATCH", "/api/admin/ai"],
+    ["PATCH", "/api/admin/push"],
+    ["POST", "/api/admin/push/flush"],
+    ["PUT", "/api/admin/channels"],
+    ["POST", "/api/admin/channels/reset"],
+    ["POST", "/api/admin/sources"],
+    ["PATCH", "/api/admin/sources/x"],
+    ["DELETE", "/api/admin/sources/x"],
+    ["POST", "/api/admin/sources/x/collect"],
+    ["PATCH", "/api/admin/block-rules/1"],
+    ["DELETE", "/api/admin/block-rules/1"],
+    ["POST", "/api/admin/subscriptions"],
+    ["DELETE", "/api/admin/subscriptions/1"],
+    ["PATCH", "/api/admin/retention"],
+    ["POST", "/api/admin/retention/run"],
+    ["POST", "/api/admin/retention/restore"],
+    ["PATCH", "/api/admin/cookies"],
+    ["POST", "/api/admin/cookies/test-runner"],
+    ["PUT", "/api/admin/external/providers/x"],
+    ["DELETE", "/api/admin/external/providers/x"],
+    ["POST", "/api/admin/external/providers/import"],
+    ["POST", "/api/admin/external/catalog/x/install"],
+    ["PATCH", "/api/admin/items/1"],
+    ["POST", "/api/admin/items/batch"],
+    ["POST", "/api/admin/digests/weekly"],
+    ["POST", "/api/admin/digests/run"],
+  ];
+  for (const [method, path] of writes) {
+    const anon = await app.request(path, { method });
+    assert.ok(anon.status === 401 || anon.status === 403, `匿名 ${method} ${path} 应 401/403，实际 ${anon.status}`);
+    const member = await app.request(path, { method, headers: { cookie: memberCookie } });
+    assert.ok(member.status === 401 || member.status === 403, `登录用户 ${method} ${path} 应 401/403，实际 ${member.status}`);
+  }
+
+  // bot token / ingest token 是独立凭据，不能进入管理区
+  const created = await app.request("/api/admin/bot-tokens", {
+    method: "POST",
+    headers: { ...admin, "content-type": "application/json" },
+    body: JSON.stringify({ name: "alias-boundary", userId: null }),
+  });
+  const { token: botToken } = (await created.json()) as { token: string };
+  const withBot = await app.request("/api/admin/ai", { headers: { authorization: "Bearer " + botToken } });
+  assert.equal(withBot.status, 401, "bot token 不能当管理凭据");
+  const withIngest = await app.request("/api/admin/ai", { headers: { authorization: "Bearer test-manifest-ingest" } });
+  assert.equal(withIngest.status, 401, "INGEST_TOKEN 不能当管理凭据");
+});
+
+test("规范别名写操作可用（管理员凭据）：/api/admin/channels 非法载荷与旧路径同 400", async () => {
+  const legacy = await app.request("/api/channels", {
+    method: "PUT",
+    headers: { ...admin, "content-type": "application/json" },
+    body: JSON.stringify({ channels: "bad", version: 1 }),
+  });
+  const canonical = await app.request("/api/admin/channels", {
+    method: "PUT",
+    headers: { ...admin, "content-type": "application/json" },
+    body: JSON.stringify({ channels: "bad", version: 1 }),
+  });
+  assert.ok(legacy.status === 400 || legacy.status === 409, `旧路径非法载荷应 400/409，实际 ${legacy.status}`);
+  assert.equal(canonical.status, legacy.status, "规范别名与旧路径必须同一 handler 同状态码");
+  assert.deepEqual(await canonical.json(), await legacy.json());
+});

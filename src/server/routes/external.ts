@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import {
+  adminAlias,
   catalogWithStatus,
   clientAddress,
   config,
@@ -23,7 +24,7 @@ import {
 /** 外部检索：第三方搜索源配置、插件目录与公开检索（结果永不落 items）。 */
 export function registerExternalRoutes(app: Hono) {
   /* 外部检索：走第三方搜索源，结果永不落 items。红线见 external/index.ts 头注释。 */
-  app.get("/api/external/providers", (c) =>
+  adminAlias(app, "get", "/api/external/providers", (c) =>
     c.json({
       providers: listProviderRows().map((r) => ({
         id: r.id,
@@ -35,7 +36,7 @@ export function registerExternalRoutes(app: Hono) {
   );
 
   /* 管理用的完整配置列表：不在公开白名单里，需要 ADMIN_TOKEN。 */
-  app.get("/api/external/providers/config", (c) =>
+  adminAlias(app, "get", "/api/external/providers/config", (c) =>
     c.json({
       providers: listProviderRows().map((r) => ({
         id: r.id,
@@ -48,9 +49,9 @@ export function registerExternalRoutes(app: Hono) {
   );
 
   /* 插件商店：目录 + 一键安装 + 连通自检 */
-  app.get("/api/external/catalog", (c) => c.json({ entries: catalogWithStatus() }));
+  adminAlias(app, "get", "/api/external/catalog", (c) => c.json({ entries: catalogWithStatus() }));
 
-  app.post("/api/external/catalog/:id/install", (c) => {
+  adminAlias(app, "post", "/api/external/catalog/:id/install", (c) => {
     try {
       return c.json(installCatalogEntry(c.req.param("id")));
     } catch (err) {
@@ -58,7 +59,7 @@ export function registerExternalRoutes(app: Hono) {
     }
   });
 
-  app.post("/api/external/providers/:id/test", async (c) => {
+  adminAlias(app, "post", "/api/external/providers/:id/test", async (c) => {
     try {
       return c.json(await testProvider(c.req.param("id")));
     } catch (err) {
@@ -67,14 +68,14 @@ export function registerExternalRoutes(app: Hono) {
   });
 
   /* 源定义分享：导出脱敏后的 JSON，导入支持单源 / {sources:[...]} / 摊平写法。 */
-  app.get("/api/external/providers/export", (c) => c.json(exportAllProviders()));
+  adminAlias(app, "get", "/api/external/providers/export", (c) => c.json(exportAllProviders()));
 
-  app.get("/api/external/providers/:id/export", (c) => {
+  adminAlias(app, "get", "/api/external/providers/:id/export", (c) => {
     const item = exportProvider(c.req.param("id"));
     return item ? c.json(item) : c.json({ error: "源不存在" }, 404);
   });
 
-  app.post("/api/external/providers/import", async (c) => {
+  adminAlias(app, "post", "/api/external/providers/import", async (c) => {
     let body: Record<string, unknown>;
     try {
       body = (await c.req.json()) as Record<string, unknown>;
@@ -106,7 +107,7 @@ export function registerExternalRoutes(app: Hono) {
     return c.json(importProviders(payload));
   });
 
-  app.put("/api/external/providers/:id", async (c) => {
+  adminAlias(app, "put", "/api/external/providers/:id", async (c) => {
     const id = c.req.param("id");
     let body: { label?: string; enabled?: boolean; config?: unknown };
     try {
@@ -129,7 +130,7 @@ export function registerExternalRoutes(app: Hono) {
     return c.json({ ok: true });
   });
 
-  app.delete("/api/external/providers/:id", (c) => {
+  adminAlias(app, "delete", "/api/external/providers/:id", (c) => {
     try {
       return deleteProvider(c.req.param("id")) ? c.json({ ok: true }) : c.json({ error: "源不存在" }, 404);
     } catch (err) {

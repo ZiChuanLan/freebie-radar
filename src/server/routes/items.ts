@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import {
+  adminAlias,
   CATEGORY_DESC,
   CATEGORY_GROUPS,
   CATEGORY_KEYS,
@@ -459,7 +460,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       ...(id.isAdmin ? { manualClassification: getManualClassification(row.id) } : {}),
     });
   });
-  app.patch("/api/items/:id", async (c) => {
+  adminAlias(app, "patch", "/api/items/:id", async (c) => {
     const id = Number(c.req.param("id"));
     const body = await jsonObject<ItemStateBody>(c);
     // P2-4：双写入口必须封死。同时带 ADMIN_TOKEN 与登录 cookie 时，这个接口写 items 全局列，
@@ -493,7 +494,7 @@ const fetchLimit = Math.min(Math.max(offset + limit * 3, 240), 600);
       : c.json({ error: "not found" }, 404);
   });
 
-  app.post("/api/items/batch", async (c) => {
+  adminAlias(app, "post", "/api/items/batch", async (c) => {
     const body = await jsonObject<{ ids?: unknown; action?: unknown }>(c);
     if (!Array.isArray(body.ids) || !body.ids.length || typeof body.action !== "string" || !body.action) {
       return c.json({ error: "ids 与 action 必填" }, 400);

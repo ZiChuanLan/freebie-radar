@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import {
+  adminAlias,
   all,
   applyUserStates,
   blockRulesFor,
@@ -75,7 +76,7 @@ export function registerRssRoutes(app: Hono) {
     });
   });
 
-  app.post("/api/digests/weekly", async (c) => {
+  adminAlias(app, "post", "/api/digests/weekly", async (c) => {
     try {
       const result = await runWeekly({ dryRun: false });
       return c.json(result);
@@ -84,7 +85,7 @@ export function registerRssRoutes(app: Hono) {
     }
   });
 
-  app.post("/api/digests/run", async (c) => {
+  adminAlias(app, "post", "/api/digests/run", async (c) => {
     try {
       const result = await runDaily({ dryRun: false });
       return c.json(result);

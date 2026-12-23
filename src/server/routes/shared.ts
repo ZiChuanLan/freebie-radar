@@ -1,4 +1,4 @@
-import type { Context, Hono } from "hono";
+import type { Context, Handler, Hono } from "hono";
 import type { UpgradeWebSocket } from "hono/ws";
 import { streamSSE } from "hono/streaming";
 import { catalogWithStatus, deleteProvider, exportAllProviders, exportProvider, importProviders, installCatalogEntry, listProviderRows, saveProvider, searchExternal, testProvider } from "../external/index.ts";
@@ -1807,3 +1807,19 @@ export { compileRule, safeRegex, loadActiveBlockRules, matchBlockRules, PRESET_N
 export type { BlockRule } from "../enrich/blocklist.ts";
 export { blockRebuildInFlight, blockedItemCount, rebuildRegexBlocked, syncBlockedForItems } from "../enrich/blocked-store.ts";
 export { CATEGORY_DESC, CATEGORY_GROUPS, CATEGORY_KEYS, CATEGORY_LABEL, KIND_LABEL, KIND_ORDER, OBTAIN_KEYS, OBTAIN_LABEL, isCategory, isContentKind } from "../../shared/taxonomy.ts";
+
+/* ---- 管理端点规范别名（/api/admin/*）---- */
+
+export type AdminAliasMethod = "get" | "post" | "put" | "patch" | "delete";
+
+/**
+ * 管理端点：同一个 handler 同时挂在历史路径与 /api/admin/* 规范别名上。
+ * 规范路径 = "/api/admin" + 去掉 "/api" 的旧路径（如 /api/ai/reclassify → /api/admin/ai/reclassify）。
+ * 两条路径走同一份鉴权（manifest 中历史路径与 /api/admin/* 都归 admin），旧路径兼容期保留；
+ * 反代建议只放行 /api/admin/* 到 admin.*（见 docs/security.md）。
+ */
+export function adminAlias<P extends string>(app: Hono, method: AdminAliasMethod, legacyPath: P, handler: Handler<any, P, any>): void {
+  const canonical = "/api/admin" + legacyPath.slice("/api".length);
+  app[method](legacyPath, handler as never);
+  app[method](canonical, handler as never);
+}
