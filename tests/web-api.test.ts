@@ -127,3 +127,37 @@ test("adminFetch / adminJsonHeaders：附带 ADMIN_TOKEN，调用方 authorizati
     restore();
   }
 });
+
+test("全站前端源码不再调用原生 window.confirm / window.prompt（改用 ConfirmDialog）", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = join(import.meta.dirname, "..", "src", "web", "src");
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(root);
+  assert.ok(files.length > 0, "前端源码目录为空，检查路径");
+  for (const file of files) {
+    const src = readFileSync(file, "utf8");
+    assert.doesNotMatch(src, /\b(?:window|globalThis)\.(?:confirm|prompt)\b/, `${file} 仍在使用原生 confirm/prompt`);
+  }
+  // 原语确实被用上（而不是只建了文件没人接）
+  const dialogUsers = [
+    "components/ClassificationPanel.tsx",
+    "components/ExternalProvidersPanel.tsx",
+    "components/ItemClassificationEditor.tsx",
+    "components/PushPanel.tsx",
+    "components/UserPushPanel.tsx",
+  ];
+  for (const rel of dialogUsers) {
+    const src = readFileSync(join(root, rel), "utf8");
+    assert.match(src, /import \{ useConfirm \} from "\.\/ConfirmDialog\.tsx";/, `${rel} 应改用 ConfirmDialog`);
+    assert.match(src, /\{confirmDialog\}/, `${rel} 应渲染 confirmDialog`);
+  }
+  assert.match(readFileSync(join(root, "App.tsx"), "utf8"), /import \{ Toast \} from "\.\/components\/Toast\.tsx";/, "App 应复用 components/Toast.tsx");
+});
