@@ -82,15 +82,17 @@ jobs:
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_PROTOCOL: ${{ secrets.AI_PROTOCOL }}
           STATIC_SITE_URL: ${{ vars.STATIC_SITE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          INPUT_LIMIT: ${{ inputs.limit || '50' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          LIMIT="${{ inputs.limit || '50' }}"
+          LIMIT="${INPUT_LIMIT:-50}"
           OUT_DIR="dist-static"
           ARGS=(--out "$OUT_DIR" --state ".static-radar-state/state.json" --limit "$LIMIT")
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
             ARGS+=(--dry-run)
           fi
           pnpm static-run "${ARGS[@]}"
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
             echo "feed_count=0" >> "$GITHUB_OUTPUT"
             echo "generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
             echo "output_dir=" >> "$GITHUB_OUTPUT"
