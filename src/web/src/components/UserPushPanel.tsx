@@ -18,6 +18,7 @@ import { useConfirm } from "./ConfirmDialog.tsx";
 import {
   WEBHOOK_CHANNEL_TYPES,
   WEBHOOK_PLACEHOLDER_NAMES,
+  getWebhookChannel,
   isWebhookChannelType,
   webhookPreset,
   type WebhookChannelType,
@@ -205,6 +206,7 @@ export function UserPushPanel({ boot, onOpenPushRules, onOpenRules }: { boot: Bo
   const viaWebhook = cfg.settings.deliverVia === "webhook";
   const ready = viaApp ? true : viaWebhook ? Boolean(cfg.settings.webhookUrl) : cfg.hasToken && Boolean(cfg.chatId);
   const savedWebhookType = isWebhookChannelType(cfg.settings.webhookType) ? cfg.settings.webhookType : "generic";
+  const selectedWebhookChannel = getWebhookChannel(webhookTypeInput);
   const credentialsDirty = viaWebhook
     ? webhookInput.trim() !== str(cfg.settings.webhookUrl, "") ||
       secretInput !== str(cfg.settings.webhookSecret, "") ||
@@ -324,7 +326,13 @@ export function UserPushPanel({ boot, onOpenPushRules, onOpenRules }: { boot: Bo
                 <input
                   value={webhookInput}
                   onChange={(e) => setWebhookInput(e.target.value)}
-                  placeholder={t("https://你的公开推送服务/webhook")}
+                  placeholder={
+                    selectedWebhookChannel.urlPlaceholder
+                      ? (/[\u4e00-\u9fa5]/.test(selectedWebhookChannel.urlPlaceholder)
+                        ? t(selectedWebhookChannel.urlPlaceholder)
+                        : selectedWebhookChannel.urlPlaceholder)
+                      : t("https://你的公开推送服务/webhook")
+                  }
                   className="mt-1 w-full rounded-lg border border-ink-200 bg-surface px-2.5 py-1.5 font-mono text-[12px] text-ink-950 outline-none focus:border-accent"
                 />
                 <span className="mt-1 block text-[11px] text-ink-500">
@@ -364,13 +372,21 @@ export function UserPushPanel({ boot, onOpenPushRules, onOpenRules }: { boot: Bo
                 {t("恢复预置模板")}
               </button>
               <label className="block">
-                <span className="text-[12px] font-medium text-ink-700">{t("校验密钥（可选）")}</span>
+                <span className="text-[12px] font-medium text-ink-700">
+                  {selectedWebhookChannel.secretField
+                    ? t("校验密钥（{field}）", { field: selectedWebhookChannel.secretField })
+                    : t("校验密钥（可选）")}
+                </span>
                 <input
                   type="password"
                   autoComplete="new-password"
                   value={secretInput}
                   onChange={(e) => setSecretInput(e.target.value)}
-                  placeholder={t("会以 X-Radar-Secret 头发送；WxPusher 的 appToken、PushMe 的 push_key 也填这里")}
+                  placeholder={
+                    selectedWebhookChannel.secretField
+                      ? t("填 {field}（通过 {{secret}} 注入报文，同时作为 X-Radar-Secret 发送）", { field: selectedWebhookChannel.secretField })
+                      : t("可选；以 X-Radar-Secret 头发送，或在模板中用 {{secret}} 引用")
+                  }
                   className="mt-1 w-full rounded-lg border border-ink-200 bg-surface px-2.5 py-1.5 font-mono text-[12px] text-ink-950 outline-none focus:border-accent"
                 />
               </label>

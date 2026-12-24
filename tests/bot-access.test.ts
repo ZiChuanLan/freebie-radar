@@ -9,6 +9,7 @@ const {
   botWsUrl,
   botTokenManageUrl,
   buildBotAccessPrompt,
+  buildMusePrompt,
 } = await import("../src/web/src/lib/botAccess.ts");
 const { WEBHOOK_CHANNEL_TYPES } = await import("../src/shared/webhook-templates.ts");
 
@@ -54,4 +55,27 @@ test("切换渠道后提示词第 4 步带上该渠道的预置模板", () => {
 test("未知渠道类型回落通用 JSON，不抛错", () => {
   const fallback = buildBotAccessPrompt(BASE, "unknown" as "generic");
   assert.equal(fallback, buildBotAccessPrompt(BASE, "generic"));
+});
+
+test("密钥提示按渠道注册表 secretField 自动拼装，不硬编码点名其他渠道", () => {
+  for (const build of [buildMusePrompt, buildBotAccessPrompt]) {
+    const pushme = build(BASE, "pushme");
+    assert.ok(pushme.includes("push_key"));
+    assert.ok(pushme.includes("{{secret}}"));
+    assert.ok(!pushme.includes("appToken"));
+    assert.ok(!pushme.includes("WxPusher"));
+
+    const wxpusher = build(BASE, "wxpusher");
+    assert.ok(wxpusher.includes("appToken"));
+    assert.ok(wxpusher.includes("{{secret}}"));
+    assert.ok(!wxpusher.includes("push_key"));
+    assert.ok(!wxpusher.includes("PushMe"));
+
+    const feishu = build(BASE, "feishu");
+    assert.ok(feishu.includes("X-Radar-Secret"));
+    assert.ok(!feishu.includes("WxPusher"));
+    assert.ok(!feishu.includes("PushMe"));
+    assert.ok(!feishu.includes("push_key"));
+    assert.ok(!feishu.includes("appToken"));
+  }
 });

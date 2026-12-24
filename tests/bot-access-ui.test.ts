@@ -320,4 +320,42 @@ describe("Bot 接入面板（真实浏览器）", () => {
       await page.close();
     }
   });
+
+  test("英文运行态（?lang=en）：切换渠道后提示词按 secretField 精准拼装、无中文残留且零 i18n 警告", async () => {
+    assert.ok(browser, "浏览器未启动");
+    const page = await browser.newPage({ locale: "en-US", timezoneId: "UTC" });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const warnings: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "warning" && msg.text().includes("[i18n]")) warnings.push(msg.text());
+    });
+    try {
+      await preparePage(page, "adm_test_token");
+      await page.route("**/api/**", async (route) => {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tokens: [] }) });
+      });
+      await page.goto(`${harnessUrl}?mode=admin&lang=en`);
+      const select = page.locator("select").first();
+      const textarea = page.locator("textarea").first();
+      await select.waitFor({ timeout: 30_000 });
+
+      for (const preset of WEBHOOK_CHANNEL_TYPES) {
+        const key = preset.key;
+        await select.selectOption(key);
+        const prompt = await textarea.inputValue();
+        assert.ok(prompt.includes("{{secret}}"), `EN prompt (${key}) 必须保留 {{secret}}`);
+        assert.equal(prompt.match(/[\u4e00-\u9fa5]/), null, `EN prompt (${key}) 不得泄漏中文`);
+        if ("secretField" in preset && preset.secretField) {
+          assert.ok(prompt.includes(preset.secretField), `EN prompt (${key}) 应含 ${preset.secretField}`);
+          const other = preset.secretField === "appToken" ? "push_key" : "appToken";
+          assert.ok(!prompt.includes(other), `EN prompt (${key}) 不应混入 ${other}`);
+        } else {
+          assert.ok(!prompt.includes("WxPusher") && !prompt.includes("PushMe"));
+        }
+      }
+      assert.deepEqual(warnings, [], `EN BotAccessPanel 不应出现 i18n 缺词警告: ${JSON.stringify(warnings)}`);
+    } finally {
+      await page.close();
+    }
+  });
 });

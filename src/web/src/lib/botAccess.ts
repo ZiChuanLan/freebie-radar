@@ -8,8 +8,7 @@
  */
 import { t } from "./i18n.ts";
 import {
-  WEBHOOK_CHANNEL_TYPES,
-  isWebhookChannelType,
+  getWebhookChannel,
   type WebhookChannelType,
 } from "../../../shared/webhook-templates.ts";
 
@@ -60,11 +59,22 @@ export function buildFirstPullCommand(baseUrl: string, token?: string | null): s
   ].join("\n");
 }
 
+function buildChannelPromptLines(channelType: WebhookChannelType): string[] {
+  const preset = getWebhookChannel(channelType);
+  const secretLine = preset.secretField
+    ? t("   {field} 填进校验密钥并在模板里用 {{secret}} 引用（同时附带 X-Radar-Secret 请求头）。", { field: preset.secretField })
+    : t("   校验密钥可选，以 X-Radar-Secret 头发送（自定义模板也可用 {{secret}} 引用）。");
+  return [
+    `   ${t(preset.label)} · ${t(preset.hint)}`,
+    t("   站点按下面模板 POST，模板可改；留空按渠道类型回落预置："),
+    `   ${preset.template}`,
+    secretLine,
+  ];
+}
+
 /** 零部署接入提示词：只给 RADAR_URL + RADAR_BOT_TOKEN 两个变量，不提管理区概念。 */
 export function buildMusePrompt(baseUrl: string, channelType: WebhookChannelType): string {
   const root = rootOf(baseUrl);
-  const type = isWebhookChannelType(channelType) ? channelType : "generic";
-  const preset = WEBHOOK_CHANNEL_TYPES.find((item) => item.key === type) ?? WEBHOOK_CHANNEL_TYPES[0]!;
   return [
     t("你是我的个人福利雷达接入代理（Muse）。按下面两个变量把「资源雷达」接进我的工作流，不要改站点代码，也不要猜接口。"),
     "",
@@ -85,10 +95,7 @@ export function buildMusePrompt(baseUrl: string, channelType: WebhookChannelType
     t("   - 网络异常或 5xx 退避重试，绝不提前推进游标；"),
     "",
     t("3. 我的推送渠道"),
-    `   ${t(preset.label)} · ${t(preset.hint)}`,
-    t("   站点按下面模板 POST，模板可改；留空按渠道类型回落预置："),
-    `   ${preset.template}`,
-    t("   校验密钥以 X-Radar-Secret 头发送；WxPusher 的 appToken、PushMe 的 push_key 填校验密钥并在模板里用 {{secret}} 引用。"),
+    ...buildChannelPromptLines(channelType),
     "",
     t("现在请先用这两个变量跑通「拉 3 条」，再按我的渠道写好消费脚本。"),
   ].join("\n");
@@ -97,8 +104,6 @@ export function buildMusePrompt(baseUrl: string, channelType: WebhookChannelType
 /** 按当前站点地址与所选渠道生成整段提示词，可直接粘给个人 Bot（管理区版）。 */
 export function buildBotAccessPrompt(baseUrl: string, channelType: WebhookChannelType): string {
   const root = rootOf(baseUrl);
-  const type = isWebhookChannelType(channelType) ? channelType : "generic";
-  const preset = WEBHOOK_CHANNEL_TYPES.find((item) => item.key === type) ?? WEBHOOK_CHANNEL_TYPES[0]!;
   return [
     t("你是我的个人福利雷达接入代理。请按下面步骤把「资源雷达」接进我的工作流："),
     t("不要改站点代码，不要猜接口，只用下面给出的契约。"),
@@ -128,10 +133,7 @@ export function buildBotAccessPrompt(baseUrl: string, channelType: WebhookChanne
     t("   - 我没有公网 IP 时不要开入站监听，用出站长轮询；/api/push/ws 只认登录会话 Cookie，不能用 bot token 连。"),
     "",
     t("4. 当前渠道"),
-    `   ${t(preset.label)} · ${t(preset.hint)}`,
-    t("   站点按下面模板 POST，模板可改；留空按渠道类型回落预置："),
-    `   ${preset.template}`,
-    t("   校验密钥以 X-Radar-Secret 头发送；WxPusher 的 appToken、PushMe 的 push_key 填校验密钥并在模板里用 {{secret}} 引用。"),
+    ...buildChannelPromptLines(channelType),
     "",
     t("现在请先帮我生成拿 token 和首次拉取的命令，再按我指定的渠道写好消费脚本。"),
   ].join("\n");

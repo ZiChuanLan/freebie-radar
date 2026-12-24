@@ -479,6 +479,106 @@ describe("推送面板组件行为（真实浏览器）", () => {
       }
     }
   });
+
+  test("UserPushPanel Webhook 表单（?lang=en 英文运行态）：9 渠道动态 URL 占位、密钥标签与 {{secret}} 正常且零 i18n 警告", async () => {
+    assert.ok(browser, "浏览器未启动");
+    const page = await browser.newPage({ locale: "en-US", timezoneId: "UTC" });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const warnings: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "warning" && msg.text().includes("[i18n]")) warnings.push(msg.text());
+    });
+    try {
+      await page.addInitScript(() => {
+        (window as unknown as { __saveResponse?: { status: number; body: string } }).__saveResponse = {
+          status: 200,
+          body: JSON.stringify({
+            config: {
+              enabled: false,
+              hasToken: true,
+              botTokenMask: "123456:****",
+              chatId: "12345",
+              useGlobalBlocks: false,
+              dailyEnabled: true,
+              consecutiveFails: 0,
+              lastError: null,
+              lastFlushAt: null,
+              lastPushedAt: null,
+              settings: {
+                instantScore: 70,
+                batchScore: 60,
+                maxPerHour: 24,
+                quietEnabled: false,
+                quietHours: "23:30-08:00",
+                timezone: "Asia/Shanghai",
+                deliverVia: "webhook",
+                webhookUrl: "",
+                webhookSecret: "",
+                webhookType: "generic",
+                webhookTemplate: "",
+              },
+            },
+            settings: {
+              instantScore: 70,
+              batchScore: 60,
+              maxPerHour: 24,
+              quietEnabled: false,
+              quietHours: "23:30-08:00",
+              timezone: "Asia/Shanghai",
+              deliverVia: "webhook",
+              webhookUrl: "",
+              webhookSecret: "",
+              webhookType: "generic",
+              webhookTemplate: "",
+            },
+          }),
+        };
+      });
+      await page.goto(`${harnessUrl}?lang=en`);
+      const root = page.locator("#user-push-root");
+      const webhookBtn = root.getByRole("button", { name: "Webhook", exact: true });
+      await webhookBtn.waitFor({ timeout: 30_000 });
+      await webhookBtn.click();
+
+      const urlInput = root.locator('input[placeholder*="http"]').first();
+      await urlInput.waitFor({ timeout: 10_000 });
+      const channelSelect = root.locator("select").first();
+      const secretInput = root.locator('input[type="password"]').first();
+
+      const cases = [
+        { key: "generic", url: "https://your-public-push-service.example/webhook", secretField: null },
+        { key: "feishu", url: "https://open.feishu.cn/open-apis/bot/v2/hook/...", secretField: null },
+        { key: "dingtalk", url: "https://oapi.dingtalk.com/robot/send?access_token=...", secretField: null },
+        { key: "slack", url: "https://hooks.slack.com/services/...", secretField: null },
+        { key: "bark", url: "https://api.day.app/<device key>", secretField: null },
+        { key: "discord", url: "https://discord.com/api/webhooks/...", secretField: null },
+        { key: "serverchan", url: "https://<uid>.push.ft07.com/send/<sendkey>.send", secretField: null },
+        { key: "wxpusher", url: "https://wxpusher.zjiecode.com/api/send/message", secretField: "appToken" },
+        { key: "pushme", url: "https://push.i-i.me", secretField: "push_key" },
+      ] as const;
+
+      for (const c of cases) {
+        await channelSelect.selectOption(c.key);
+        assert.equal(await urlInput.getAttribute("placeholder"), c.url, `${c.key} EN urlPlaceholder`);
+        const secretPlaceholder = (await secretInput.getAttribute("placeholder")) ?? "";
+        const secretLabel = await secretInput.locator("..").locator("span").first().innerText();
+        assert.ok(secretPlaceholder.includes("{{secret}}"), `${c.key} 必须保留 {{secret}}`);
+        assert.equal(secretPlaceholder.match(/[\u4e00-\u9fa5]/), null, `${c.key} placeholder 不得含中文`);
+        assert.equal(secretLabel.match(/[\u4e00-\u9fa5]/), null, `${c.key} label 不得含中文`);
+        if (c.secretField) {
+          assert.ok(secretLabel.includes(c.secretField), `${c.key} label 应含 ${c.secretField}`);
+          assert.ok(secretPlaceholder.includes(c.secretField), `${c.key} placeholder 应含 ${c.secretField}`);
+        } else {
+          assert.ok(!secretPlaceholder.includes("WxPusher") && !secretPlaceholder.includes("PushMe"));
+        }
+      }
+      const panelText = await root.innerText();
+      assert.ok(panelText.includes("{{source}} / {{text}} / {{sentAt}} / {{secret}}"), "占位符提示必须完整展示");
+      assert.deepEqual(warnings, [], `EN UserPushPanel Webhook 表单不应出现 i18n 缺词警告: ${JSON.stringify(warnings)}`);
+    } finally {
+      await page.close();
+    }
+  });
   // ---- 整页 App 的曝光上报（真实 Chrome，stub /api/me/preferences 与 /api/me/exposures） ----
 
   const appBootstrap = {

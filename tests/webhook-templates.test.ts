@@ -9,10 +9,11 @@ process.env.WEBHOOK_ALLOW_PRIVATE = "true";
 process.env.ENABLE_SCHEDULER = "false";
 
 const templates = await import("../src/shared/webhook-templates.ts");
+const { EN_USERPUSH } = await import("../src/web/src/lib/i18n/en/userpush.ts");
 const { postWebhook, validateWebhookUrl, resolveWebhookTarget } = await import("../src/server/webhook.ts");
 const { normalizeSettings } = await import("../src/server/push.ts");
-const { migrate, closeDb, run } = await import("../src/server/db.ts");
-const { saveUserPushConfig, getUserPushConfig } = await import("../src/server/user-push.ts");
+const { migrate, closeDb, run, get } = await import("../src/server/db.ts");
+const { saveUserPushConfig, getUserPushConfig, flushUserBatches } = await import("../src/server/user-push.ts");
 
 const FIXED_TIME = "2026-12-22T00:00:00.000Z";
 const TEXT = "福利来了\n\"限时\" \\ 免费";
@@ -68,6 +69,43 @@ test("渠道类型表覆盖 9 种接收端，预置模板格式化结果与接�
       templates.buildWebhookPayload(TEXT, { type: preset.key, template: "", secret: "app-token", sentAt: FIXED_TIME }),
       payload,
     );
+  }
+});
+
+test("注册表声明一致性：getWebhookChannel 回落、secretField 与 {{secret}} 对齐、英文词典覆盖中文文案", () => {
+  assert.equal(templates.getWebhookChannel("pushme").secretField, "push_key");
+  assert.equal(templates.getWebhookChannel("wxpusher").secretField, "appToken");
+  assert.equal(templates.getWebhookChannel("feishu").secretField, undefined);
+  assert.equal(templates.getWebhookChannel("unknown").key, "generic");
+  assert.equal(templates.getWebhookChannel(undefined).key, "generic");
+
+  const hasHan = /[\u4e00-\u9fa5]/;
+  for (const preset of templates.WEBHOOK_CHANNEL_TYPES) {
+    const channel = templates.getWebhookChannel(preset.key);
+    assert.equal(channel.key, preset.key);
+    assert.equal(
+      Boolean(channel.secretField),
+      channel.template.includes("{{secret}}"),
+      `${preset.key}: secretField 声明必须与模板里的 {{secret}} 占位符双向一致`,
+    );
+    if (channel.responseRule) {
+      assert.ok(channel.responseRule.expect.length > 0, `${preset.key}: responseRule.expect 不能为空`);
+      for (const item of channel.responseRule.expect) {
+        assert.ok(item.field.trim().length > 0, `${preset.key}: responseRule field 不能为空`);
+      }
+    }
+    for (const copy of [channel.label, channel.hint]) {
+      assert.ok(
+        Object.hasOwn(EN_USERPUSH, copy),
+        `${preset.key}: 文案「${copy}」缺少 EN_USERPUSH 英文词条`,
+      );
+    }
+    if (channel.urlPlaceholder && hasHan.test(channel.urlPlaceholder)) {
+      assert.ok(
+        Object.hasOwn(EN_USERPUSH, channel.urlPlaceholder),
+        `${preset.key}: 中文占位提示「${channel.urlPlaceholder}」缺少 EN_USERPUSH 英文词条`,
+      );
+    }
   }
 });
 
@@ -224,4 +262,87 @@ test("渠道模板化不削弱 SSRF 防护：本机/内网/保留地址/元数�
     postWebhook("http://169.254.169.254/latest/meta-data", TEXT, "", metadataDns, { type: "feishu" }),
     /元数据/,
   );
+});
+
+test("端到端链路：HTTP 200 业务失败经 sendToUser 落库 last_error、累计失败 3 次自动停用，成功后清零", async () => {
+  let responseBody = "请检查push_key是否正确!";
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end(responseBody);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const stamp = new Date().toISOString();
+  const origWarn = console.warn;
+  console.warn = () => undefined;
+  try {
+    run("DELETE FROM user_push_deliveries");
+    run("DELETE FROM user_push_logs");
+    run("DELETE FROM user_push_configs");
+    run("DELETE FROM items");
+    run("DELETE FROM users");
+    run(
+      `INSERT INTO users (id, linuxdo_id, username, name, trust_level, disabled, rss_token, created_at, last_login_at)
+       VALUES (42, 90042, 'pushme-e2e', 'pushme-e2e', 2, 0, '', ?, ?)`,
+      stamp,
+      stamp,
+    );
+    saveUserPushConfig(42, {
+      deliverVia: "webhook",
+      webhookUrl: `http://127.0.0.1:${address.port}/pushme`,
+      webhookType: "pushme",
+      webhookSecret: "bad-key",
+      enabled: false,
+      quietEnabled: false,
+      batchIntervalMin: 5,
+      maxPerHour: 100,
+    });
+    saveUserPushConfig(42, { enabled: true });
+
+    const seedQueued = (id: number) => {
+      run(
+        `INSERT OR REPLACE INTO items(id, source_id, external_id, url, url_key, title, title_key, category, kind, score, is_free, obtain, ai_keep, status, summary, codes, published_at, first_seen_at, last_seen_at, expires_at, ai)
+         VALUES(?, 'rss-nodeseek', ?, ?, ?, ?, ?, 'software', 'freebie', 90, 1, 'free', 1, 'active', '摘要', '[]', ?, ?, ?, NULL, '{"keep":true,"reason":"免费"}')`,
+        id, `pm-${id}`, `https://example.com/pm/${id}`, `example.com/pm/${id}`, `PushMe 测试 ${id}`, `pm-title-${id}`, stamp, stamp, stamp,
+      );
+      run(
+        `INSERT OR REPLACE INTO user_push_deliveries (user_id, item_id, title_key, status, reason, route_name, queued_at, sent_at)
+         VALUES(42, ?, NULL, 'queued', '攒批汇总', NULL, ?, NULL)`,
+        id, stamp,
+      );
+    };
+
+    const readRow = () =>
+      get<{ enabled: number; consecutive_fails: number; last_error: string | null }>(
+        "SELECT enabled, consecutive_fails, last_error FROM user_push_configs WHERE user_id = 42",
+      )!;
+
+    seedQueued(501);
+    for (let round = 1; round <= 3; round += 1) {
+      await flushUserBatches(true, 42);
+      const row = readRow();
+      assert.equal(row.consecutive_fails, round, `第 ${round} 次业务失败应累计 consecutive_fails`);
+      assert.match(String(row.last_error), /PushMe 返回业务失败：请检查push_key是否正确!/);
+      assert.equal(row.enabled, round < 3 ? 1 : 0, round < 3 ? "未达 3 次保持启用" : "连败 3 次自动停用");
+    }
+
+    // 恢复正常返回 "success" 并重新开启后，投递成功应清零 consecutive_fails 与 last_error
+    responseBody = "success";
+    saveUserPushConfig(42, { enabled: true });
+    seedQueued(502);
+    const sent = await flushUserBatches(true, 42);
+    assert.ok(sent >= 1);
+    const afterOk = readRow();
+    assert.equal(afterOk.consecutive_fails, 0);
+    assert.equal(afterOk.last_error, null);
+    assert.equal(afterOk.enabled, 1);
+  } finally {
+    console.warn = origWarn;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
