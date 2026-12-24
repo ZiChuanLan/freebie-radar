@@ -123,7 +123,7 @@ describe("移动端浮层回归（真实浏览器）", () => {
         await page.goto(`${harnessUrl}?mode=more&palette=${palette}`, { waitUntil: "networkidle" });
         await page.click('summary[aria-label="更多工具"]');
         await page.locator(".feed-more-menu").waitFor({ state: "visible", timeout: 10_000 });
-        type MenuMetrics = { menu: { left: number; right: number; width: number }; items: { text: string; width: number; height: number; scrollWidth: number; clientWidth: number }[]; innerWidth: number; paintedOnTop: boolean };
+        type MenuMetrics = { menu: { left: number; right: number; width: number; background: string }; items: { text: string; width: number; height: number; scrollWidth: number; clientWidth: number }[]; innerWidth: number; paintedOnTop: boolean };
         const measure = async (): Promise<MenuMetrics> => page.evaluate(() => {
           const menu = document.querySelector(".feed-more-menu") as HTMLElement;
           const mr = menu.getBoundingClientRect();
@@ -141,12 +141,13 @@ describe("移动端浮层回归（真实浏览器）", () => {
           const fr = firstItem?.getBoundingClientRect();
           const topEl = fr ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) : null;
           const paintedOnTop = Boolean(topEl && firstItem && (topEl === firstItem || firstItem.contains(topEl)));
-          return { menu: { left: mr.left, right: mr.right, width: mr.width }, items, innerWidth: window.innerWidth, paintedOnTop };
+          return { menu: { left: mr.left, right: mr.right, width: mr.width, background: getComputedStyle(menu).backgroundColor }, items, innerWidth: window.innerWidth, paintedOnTop };
         });
         const metrics = await measure();
         assert.equal(metrics.items.length, 4, `${width}/${palette} 菜单应有 4 项`);
         assert.ok(metrics.menu.left >= 0 && metrics.menu.right <= metrics.innerWidth + 0.5, `${width}/${palette} 菜单不得超出屏幕：${JSON.stringify(metrics.menu)}`);
         assert.ok(metrics.paintedOnTop, `${width}/${palette} 菜单必须绘制在后续内容之上`);
+        assert.equal(parseAlpha(metrics.menu.background), 1, `${width}/${palette} 菜单背景必须完全不透明，实际 ${metrics.menu.background}`);
         for (const item of metrics.items) {
           assert.ok(item.width >= 160, `${width}/${palette}「${item.text}」宽度应 >=160，实际 ${item.width}`);
           assert.ok(item.height >= 40 && item.height <= 52, `${width}/${palette}「${item.text}」应为单行高度 40–52，实际 ${item.height}`);
@@ -198,8 +199,12 @@ describe("移动端浮层回归（真实浏览器）", () => {
           const dlg = document.querySelector(".site-dialog.prefs-dialog") as HTMLElement;
           const section = dlg.querySelector(":scope > section") as HTMLElement;
           const close = dlg.querySelector('button[aria-label="关闭"]') as HTMLElement;
+          const save = [...dlg.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("保存微调")) as HTMLElement;
+          const firstSlider = dlg.querySelector("input[type=range]") as HTMLElement;
           const dr = dlg.getBoundingClientRect();
           const cr = close.getBoundingClientRect();
+          const sr = save.getBoundingClientRect();
+          const fr = firstSlider.getBoundingClientRect();
           return {
             dialogBg: getComputedStyle(dlg).backgroundColor,
             sectionBg: getComputedStyle(section).backgroundColor,
@@ -208,12 +213,17 @@ describe("移动端浮层回归（真实浏览器）", () => {
             innerWidth: window.innerWidth,
             sectionScroll: { scrollHeight: section.scrollHeight, clientHeight: section.clientHeight },
             closeRect: { width: cr.width, height: cr.height },
+            saveRect: { top: sr.top, bottom: sr.bottom, height: sr.height, left: sr.left, right: sr.right },
+            firstSliderTop: fr.top,
           };
         });
         const alpha = parseAlpha(top.dialogBg);
         const sectionAlpha = parseAlpha(top.sectionBg);
-        assert.ok(alpha >= 0.95, `${width}/${palette} 弹窗背景必须不透明，实际 ${top.dialogBg} (alpha ${alpha})`);
-        assert.ok(sectionAlpha >= 0.95, `${width}/${palette} section 背景必须不透明，实际 ${top.sectionBg}`);
+        assert.ok(alpha >= 0.98, `${width}/${palette} 弹窗背景必须不透明，实际 ${top.dialogBg} (alpha ${alpha})`);
+        assert.ok(sectionAlpha >= 0.98, `${width}/${palette} section 背景必须不透明，实际 ${top.sectionBg}`);
+        assert.ok(top.saveRect.height >= 40, `${width}/${palette} 保存按钮高度应 >=40，实际 ${top.saveRect.height}`);
+        assert.ok(top.saveRect.bottom <= top.dialogRect.bottom - 8, `${width}/${palette} 初始状态保存按钮不得被底边裁切：bottom ${top.saveRect.bottom} vs dialog bottom ${top.dialogRect.bottom}`);
+        assert.ok(top.saveRect.top >= top.dialogRect.top + 80, `${width}/${palette} 保存按钮应在标题栏下方：top ${top.saveRect.top} vs dialog top ${top.dialogRect.top}`);
         assert.ok(top.dialogRect.top >= 10, `${width}/${palette} 弹窗顶部不得顶穿：${top.dialogRect.top}`);
         assert.ok(top.dialogRect.bottom <= top.innerHeight - 10, `${width}/${palette} 弹窗底部应在屏内：${top.dialogRect.bottom} / ${top.innerHeight}`);
         assert.ok(top.dialogRect.left >= 0 && top.dialogRect.right <= top.innerWidth, `${width}/${palette} 弹窗不得横向溢出`);
@@ -224,11 +234,18 @@ describe("移动端浮层回归（真实浏览器）", () => {
           const dlg = document.querySelector(".site-dialog.prefs-dialog") as HTMLElement;
           const section = dlg.querySelector(":scope > section") as HTMLElement;
           section.scrollTop = section.scrollHeight;
+          for (const el of [...section.querySelectorAll("*")]) {
+            if (el.scrollHeight > el.clientHeight + 1) el.scrollTop = el.scrollHeight;
+          }
           const header = section.querySelector(":scope > div:first-child") as HTMLElement;
           const close = dlg.querySelector('button[aria-label="关闭"]') as HTMLElement;
+          const save = [...dlg.querySelectorAll("button")].find((b) => (b.textContent ?? "").includes("保存微调")) as HTMLElement;
+          const firstSlider = dlg.querySelector("input[type=range]") as HTMLElement;
           const dr = dlg.getBoundingClientRect();
           const hr = header.getBoundingClientRect();
           const cr = close.getBoundingClientRect();
+          const sr = save.getBoundingClientRect();
+          const fr = firstSlider.getBoundingClientRect();
           return {
             scrollTop: section.scrollTop,
             dialogTop: dr.top,
@@ -242,6 +259,9 @@ describe("移动端浮层回归（真实浏览器）", () => {
             dialogLeft: dr.left,
             dialogRight: dr.right,
             closeVisible: close.offsetParent !== null && getComputedStyle(close).visibility !== "hidden",
+            saveRect: { top: sr.top, bottom: sr.bottom, height: sr.height, left: sr.left, right: sr.right },
+            saveVisible: save.offsetParent !== null && getComputedStyle(save).visibility !== "hidden",
+            firstSliderTop: fr.top,
           };
         });
         assert.ok(bottom.scrollTop > 0, `${width}/${palette} 应实际滚动到底部`);
@@ -249,6 +269,11 @@ describe("移动端浮层回归（真实浏览器）", () => {
         assert.ok(bottom.closeTop >= bottom.dialogTop - 1 && bottom.closeBottom <= bottom.dialogBottom + 1, `${width}/${palette} 滚动后关闭按钮仍在弹窗可视区内`);
         assert.ok(bottom.closeLeft >= bottom.dialogLeft - 1 && bottom.closeRight <= bottom.dialogRight + 1, `${width}/${palette} 滚动后关闭按钮横向在弹窗内`);
         assert.ok(bottom.headerTop >= bottom.dialogTop - 2 && bottom.headerTop <= bottom.dialogTop + 4, `${width}/${palette} 滚动后标题栏应吸在弹窗顶部：${bottom.headerTop} vs ${bottom.dialogTop}`);
+        assert.ok(bottom.saveVisible, `${width}/${palette} 滚动后保存按钮仍可见`);
+        assert.ok(bottom.saveRect.height >= 40, `${width}/${palette} 滚动后保存按钮高度完整：${bottom.saveRect.height}`);
+        assert.ok(bottom.saveRect.bottom <= bottom.dialogBottom - 8, `${width}/${palette} 滚动后保存按钮不得被底边裁切：bottom ${bottom.saveRect.bottom} vs dialog bottom ${bottom.dialogBottom}`);
+        assert.ok(bottom.saveRect.top >= bottom.dialogTop + 80, `${width}/${palette} 滚动后保存按钮仍应在标题栏下方`);
+        assert.ok(top.firstSliderTop - bottom.firstSliderTop >= 200, `${width}/${palette} 滚动应明显上移（>=200px），实际 ${top.firstSliderTop - bottom.firstSliderTop}`);
       } finally {
         await page.close();
       }

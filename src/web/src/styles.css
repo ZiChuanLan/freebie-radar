@@ -813,13 +813,15 @@ html[data-theme="dark"] .category-glyph {
 /* 偏好弹窗：classic / liquid-glass 都保持纯色不透明底，内容在 section 内滚动，标题与关闭按钮吸顶 */
 .site-dialog.prefs-dialog { background: var(--color-surface); display: flex; flex-direction: column; overflow: hidden; max-height: calc(100dvh - 32px); }
 html[data-palette="liquid-glass"] .site-dialog.prefs-dialog { background: var(--color-surface); }
-.site-dialog.prefs-dialog > section { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--color-surface); border-radius: inherit; padding: 1rem; }
+.site-dialog.prefs-dialog > section { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--color-surface); border-radius: inherit; padding: 1rem 1rem 0; }
 .site-dialog.prefs-dialog > section > div:first-child { position: sticky; top: -1rem; z-index: 5; background: var(--color-surface); margin: -1rem -1rem 0; padding: 1rem 1rem 0.75rem; border-bottom: 1px solid var(--color-ink-100); }
+.site-dialog.prefs-dialog .prefs-actions { position: sticky; bottom: 0; z-index: 5; background: var(--color-surface); margin: 0 -1rem; padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--color-ink-100); }
 .site-dialog.prefs-dialog button[aria-label="关闭"],
 .site-dialog.prefs-dialog > section > div:first-child > button { width: 44px; min-width: 44px; min-height: 44px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
 @media (min-width: 640px) {
-  .site-dialog.prefs-dialog > section { padding: 1.25rem; }
+  .site-dialog.prefs-dialog > section { padding: 1.25rem 1.25rem 0; }
   .site-dialog.prefs-dialog > section > div:first-child { top: -1.25rem; margin: -1.25rem -1.25rem 0; padding: 1.25rem 1.25rem 0.875rem; }
+  .site-dialog.prefs-dialog .prefs-actions { margin: 0 -1.25rem; padding: 0.875rem 1.25rem calc(0.875rem + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 639px) {
   .site-dialog.prefs-dialog { width: calc(100vw - 24px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); border-radius: 14px; }
@@ -1322,7 +1324,6 @@ html[data-palette="liquid-glass"] .drawer-panel {
 }
 
 html[data-palette="liquid-glass"] .appearance-popover,
-html[data-palette="liquid-glass"] .feed-more-menu,
 html[data-palette="liquid-glass"] .feed-rule-note p,
 html[data-palette="liquid-glass"] .filter-category .panel,
 html[data-palette="liquid-glass"] .site-dialog .panel {
@@ -1331,6 +1332,13 @@ html[data-palette="liquid-glass"] .site-dialog .panel {
   border-radius: 14px;
   -webkit-backdrop-filter: blur(30px) saturate(1.55);
   backdrop-filter: blur(30px) saturate(1.55);
+  box-shadow: var(--lg-shadow-float);
+}
+/* 顶栏下拉菜单用实色底：玻璃半透明会透出下方列表文字 */
+html[data-palette="liquid-glass"] .feed-more-menu {
+  background: var(--color-surface);
+  border: 1px solid var(--color-ink-200);
+  border-radius: 14px;
   box-shadow: var(--lg-shadow-float);
 }
 
