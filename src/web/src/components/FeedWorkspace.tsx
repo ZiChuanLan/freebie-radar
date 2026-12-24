@@ -518,8 +518,8 @@ export function FeedWorkspace({ controller }: { controller: FeedController }) {
                   className={
                     "list-enter " +
                     (viewMode === "grid3"
-                      ? "grid grid-cols-1 gap-3.5 px-3.5 py-3 md:grid-cols-2 xl:grid-cols-3 sm:px-6 sm:py-4"
-                      : "grid grid-cols-1 gap-3.5 px-3.5 py-3 md:grid-cols-2 sm:px-6 sm:py-4")
+                      ? "grid grid-cols-1 items-start gap-3.5 px-3.5 py-3 md:grid-cols-2 xl:grid-cols-3 sm:px-6 sm:py-4"
+                      : "grid grid-cols-1 items-start gap-3.5 px-3.5 py-3 md:grid-cols-2 sm:px-6 sm:py-4")
                   }
                 >
                   {visible.map((item, index) => (

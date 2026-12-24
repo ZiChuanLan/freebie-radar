@@ -38,3 +38,17 @@ test("PR-14 外部检索提示条低饱和中性化与 WelcomeModal 可读性精
   assert.ok(welcome.includes("radar-start-tour"), "WelcomeModal 必须保留 TourOverlay 重放入口");
   assert.ok(welcome.includes("开始使用"), "WelcomeModal 必须保留开始使用按钮");
 });
+
+test("PR-14 卡片视图：无封面图时不渲染 16:9 空白占位，且兑换码不重复渲染", () => {
+  const itemView = readWeb("components/ItemView.tsx");
+  const cardStart = itemView.indexOf("export function ItemCard(");
+  assert.ok(cardStart >= 0, "应存在 ItemCard 组件");
+  const cardEnd = itemView.indexOf("export function ", cardStart + 1);
+  const cardSrc = itemView.slice(cardStart, cardEnd > cardStart ? cardEnd : undefined);
+
+  assert.ok(cardSrc.includes("{hasImage && ("), "仅在存在封面图时渲染 16:9 媒体容器");
+  assert.ok(!cardSrc.includes("{codes[0]}"), "无图占位区不得再重复渲染 codes[0]");
+  assert.equal((cardSrc.match(/<CodeChip\b/g) ?? []).length, 1, "卡片内 CodeChip 只应渲染一次");
+  const ws = readWeb("components/FeedWorkspace.tsx");
+  assert.ok(ws.includes("grid-cols-1 items-start"), "卡片网格应使用 items-start 防止无图卡被有图卡拉成大白块");
+});
