@@ -86,5 +86,5 @@ export const EN_TOUR: Record<string, string> = {
   "站长尚未生成每日精选，可先回到资源流浏览最新收录。": "No daily digest has been generated yet. Return to the feed to browse recent items.",
   "会员": "membership",
   "开始界面导览": "Start interface tour",
-  "需要分步指引可点下方「开始界面导览」。": "For a step-by-step walkthrough, click “Start interface tour” below.",
+  "需要了解各功能位置？点击下方「开始界面导览」。": "Want to see where each feature lives? Click “Start interface tour” below.",
 };

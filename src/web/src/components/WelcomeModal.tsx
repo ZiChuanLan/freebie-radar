@@ -68,7 +68,7 @@ export function WelcomeModal({
         <div className="max-h-[55vh] space-y-3.5 overflow-auto px-5 py-4">
           {renderOnboardingBlocks(t(ob.content))}
           <p className="border-t border-ink-100 pt-3 text-[12px] leading-[1.65] text-ink-500">
-            {t("需要分步指引可点下方「开始界面导览」。")}
+            {t("需要了解各功能位置？点击下方「开始界面导览」。")}
           </p>
         </div>
 

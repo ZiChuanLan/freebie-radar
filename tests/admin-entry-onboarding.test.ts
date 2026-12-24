@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { tsImport } from "tsx/esm/api";
 import { readMeSection, readTab, resolveNavigationRoute } from "../src/web/src/lib/navigation.ts";
+import { shouldFallbackPresetToAll } from "../src/web/src/lib/feedQuery.ts";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const readWeb = (rel: string) => readFileSync(join(repoRoot, "src/web/src", rel), "utf8");
@@ -77,6 +78,8 @@ test("模块 B：首次打开不自动弹窗/聚光灯，手动入口保留", ()
   const welcome = readWeb("components/WelcomeModal.tsx");
   assert.ok(welcome.includes('t("开始界面导览")'), "WelcomeModal 保留手动开始界面导览入口");
   assert.ok(welcome.includes("radar-start-tour"), "开始界面导览触发 TourOverlay");
+  assert.ok(welcome.includes("需要了解各功能位置？点击下方「开始界面导览」。"), "WelcomeModal 引导文案更顺口");
+  assert.ok(!welcome.includes("需要分步指引可点下方"), "旧引导文案已清理");
 });
 
 test("模块 B：读者清单按用户隔离、默认折叠；站长部署清单进管理后台概览", async () => {
@@ -95,6 +98,15 @@ test("模块 B：读者清单按用户隔离、默认折叠；站长部署清单
   const mod = (await tsImport("../src/web/src/components/AdminDeployChecklist.tsx", import.meta.url)) as typeof import("../src/web/src/components/AdminDeployChecklist.tsx");
   const steps = mod.adminDeploySteps({ adminConfigured: true, hasEnabledSource: false, aiEnabled: false, pushConfigured: false });
   assert.equal(steps.length, 4);
+  const aiStep = steps.find((s) => s.id === "ai");
+  const pushStep = steps.find((s) => s.id === "push");
+  assert.ok(aiStep && pushStep, "包含 AI 与推送可选步骤");
+  assert.ok(!aiStep.title.includes("（可选）") && !aiStep.title.includes("(可选)"), "AI 步骤标题不再重复「可选」");
+  assert.ok(!pushStep.title.includes("（可选）") && !pushStep.title.includes("(可选)"), "推送步骤标题不再重复「可选」");
+  assert.equal(aiStep.title, "配置 AI 审核");
+  assert.equal(pushStep.title, "配置推送通道");
+  assert.equal(aiStep.optional, true);
+  assert.equal(pushStep.optional, true);
   assert.equal(steps.find((s) => s.id === "admin-password")?.done, true);
   assert.equal(steps.find((s) => s.id === "ai")?.optional, true);
   assert.equal(steps.find((s) => s.id === "push")?.optional, true);
@@ -135,6 +147,37 @@ test("模块 C：键盘守卫、路由恢复、网络异常与 Back 单次回退
   assert.ok(feed.includes('handleMeSection("bot"); return;'));
 });
 
+test("模块 B：首次自然访问默认频道无结果时自动回落「全部收录」", () => {
+  const base = {
+    explicitPreset: false,
+    tab: "feed",
+    preset: "verified",
+    defaultPreset: "verified",
+    feedReady: true,
+    loading: false,
+    error: null as string | null,
+    feedTotal: 0,
+    libraryHasItems: true,
+    alreadyTried: false,
+  };
+  assert.equal(shouldFallbackPresetToAll(base), true, "无 preset + 默认频道 0 条 + 库有数据 → 回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, explicitPreset: true }), false, "URL 显式带 preset 时不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, libraryHasItems: false }), false, "库本身为空不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, preset: "all" }), false, "已是全部收录不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, preset: "opensource" }), false, "用户手动切到其他频道不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, loading: true }), false, "首次加载中不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, error: "boom" }), false, "加载失败不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, feedTotal: 3 }), false, "当前频道有结果不回落");
+  assert.equal(shouldFallbackPresetToAll({ ...base, alreadyTried: true }), false, "每页最多触发一次");
+  assert.equal(shouldFallbackPresetToAll({ ...base, tab: "hot" }), false, "非资源流 tab 不回落");
+
+  const controller = readWeb("hooks/useFeedController.ts");
+  assert.ok(controller.includes("new URLSearchParams(location.search).has(\"preset\")"), "初始 URL 显式 preset 判据");
+  assert.ok(controller.includes("const fallbackPresetTriedRef = useRef(false)"), "每页最多执行一次 ref 守卫");
+  assert.ok(controller.includes("shouldFallbackPresetToAll({"), "调用纯函数判据");
+  assert.ok(controller.includes('switchPreset("all", { keepFilters: true })'), "回落到全部收录真实 key 并同步 URL/feedState");
+  assert.ok(controller.includes("libraryHasItems: (stats.data?.totals.active ?? 0) > 0"), "与空态主按钮共用库内有数据判据");
+});
 test("模块 C：navigation 支持 #/admin 与 #/me 前导斜杠兼容", () => {
   assert.equal(readTab("#/admin"), "admin");
   assert.equal(readTab("#admin"), "admin");

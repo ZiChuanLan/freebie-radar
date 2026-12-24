@@ -55,7 +55,7 @@ export function adminDeploySteps(facts: AdminDeployFacts): AdminDeployStep[] {
     },
     {
       id: "ai",
-      title: t("配置 AI 审核（可选）"),
+      title: t("配置 AI 审核"),
       hint: facts.aiEnabled
         ? t("已启用 AI 审核")
         : t("不配置也能运行：纯规则模式同样完成采集、去重与基础筛选。"),
@@ -66,7 +66,7 @@ export function adminDeploySteps(facts: AdminDeployFacts): AdminDeployStep[] {
     },
     {
       id: "push",
-      title: t("配置推送通道（可选）"),
+      title: t("配置推送通道"),
       hint: facts.pushConfigured
         ? t("已配置推送通道")
         : t("按需接入 Telegram / Webhook / App 通道并发送测试消息。"),

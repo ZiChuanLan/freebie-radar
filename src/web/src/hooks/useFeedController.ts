@@ -13,7 +13,7 @@ import { ADMIN_ENTRIES } from "../lib/shellConstants.ts";
 import { SOURCE_LABEL, setSourceNames, sourceName } from "../lib/sourceNames.ts";
 import { getLang, setLang, t } from "../lib/i18n.ts";
 import { setPalette, setThemeMode } from "../lib/theme.ts";
-import { DEFAULT_FEED_STATE, buildFeedQuery, buildStatsQuery, countAdditionalFilters, feedItemsUrl, feedPolicyLabels, feedStateReady, filtersAfterPresetSwitch, inheritedFilterLabels, personalPreferencePaths, personalizeQueryFlag, personalStateAvailable, personalStateWritePath, presetAfterSave, readFeedState, requestPreset, resyncPreset, shouldResyncUrl, tabChannels, writeFeedSearch, type FeedState } from "../lib/feedQuery.ts";
+import { DEFAULT_FEED_STATE, buildFeedQuery, buildStatsQuery, countAdditionalFilters, feedItemsUrl, feedPolicyLabels, feedStateReady, filtersAfterPresetSwitch, inheritedFilterLabels, personalPreferencePaths, personalizeQueryFlag, personalStateAvailable, personalStateWritePath, presetAfterSave, readFeedState, requestPreset, resyncPreset, shouldFallbackPresetToAll, shouldResyncUrl, tabChannels, writeFeedSearch, type FeedState } from "../lib/feedQuery.ts";
 import { configurationBase, configurationScope, isHighlightTab, meUrl, readMeSection, readSearchState, readTab, readWorkspaceScope, resolveNavigationRoute, searchUrl, tabUrl, type MeSection, type Tab, type WorkspaceScope } from "../lib/navigation.ts";
 import { guestAddBlock, guestBatch, guestBlocks, guestPatch, importGuestToAccount, selectGuestItems, readGuest, writeGuest, useBootstrap, type GuestState } from "../lib/session.ts";
 import { closedCount, guestIdsParam, guestVisibleTotal, staleHiddenIds } from "../lib/guestFilter.ts";
@@ -82,6 +82,9 @@ export function useFeedController() {
   // 首屏读取不解析未知 preset：频道配置回来之前，自定义频道不能被回落成第一个可见频道，
   // 否则回落值会写进 state 与地址栏，刷新后就永久丢了（见下方 feedReady 的整份重读）。
   const [initialFeed] = useState(() => readFeedState(typeof location === "undefined" ? "" : location.search, DEFAULT_CHANNELS, { resolveUnknownPreset: false }));
+  // 首访回落只看初始地址栏是否显式带 preset（之后地址栏会被同步写入默认 preset）。
+  const [initialPresetExplicit] = useState(() => typeof location !== "undefined" && new URLSearchParams(location.search).has("preset"));
+  const fallbackPresetTriedRef = useRef(false);
   // 频道配置（站点设置里可改标签/收录分类/顺序/显隐）：运行时数据，拿不到之前不进就绪态
   const [channels, setChannels] = useState<ChannelConfig[]>(DEFAULT_CHANNELS);
   const [defaultChannels, setDefaultChannels] = useState<ChannelConfig[]>(DEFAULT_CHANNELS);
@@ -1096,6 +1099,23 @@ export function useFeedController() {
   const feedTotal = guestMode
     ? guestVisibleTotal({ total: items.data?.total ?? 0, loaded: loadedItems.length, visible: visible.length })
     : items.data?.total ?? 0;
+  // 首次自然访问默认频道 0 条、库里有数据时自动落到「全部收录」；每页最多一次，尊重显式 ?preset=。
+  useEffect(() => {
+    if (!shouldFallbackPresetToAll({
+      explicitPreset: initialPresetExplicit,
+      tab,
+      preset,
+      defaultPreset: channelTabs[0]?.key ?? "verified",
+      feedReady,
+      loading: items.loading,
+      error: items.error,
+      feedTotal,
+      libraryHasItems: (stats.data?.totals.active ?? 0) > 0,
+      alreadyTried: fallbackPresetTriedRef.current,
+    })) return;
+    fallbackPresetTriedRef.current = true;
+    switchPreset("all", { keepFilters: true });
+  }, [initialPresetExplicit, tab, preset, channelTabs, feedReady, items.loading, items.error, feedTotal, stats.data?.totals.active, switchPreset]);
   /** 「清理失效记录」只清掉 guest.hidden 里服务端解析不出来的 id，收藏 / 已读一概不动。 */
   const pruneClosed = useCallback(() => {
     // 只按「已关闭」列表那次请求判失效：它按 ?ids= 问了本地前 GUEST_IDS_MAX 条，
