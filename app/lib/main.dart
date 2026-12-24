@@ -6,7 +6,7 @@ import 'api.dart';
 import 'app_config.dart';
 import 'app_state.dart';
 import 'auth_links.dart';
-import 'pages/feed_page.dart';
+import 'pages/app_shell.dart';
 import 'pages/item_detail_page.dart';
 import 'pages/login_page.dart';
 import 'storage.dart';
@@ -199,7 +199,7 @@ class RootScreen extends StatelessWidget {
       );
     }
     // baseUrl 变了就换一个 FeedController：旧站点的频道与条目一概不留。
-    return FeedPage(key: ValueKey(state.baseUrl));
+    return AppShell(key: ValueKey('shell-${state.baseUrl}'));
   }
 
   Future<void> _editBaseUrl(BuildContext context, AppState state) async {

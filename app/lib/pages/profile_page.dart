@@ -22,7 +22,13 @@ enum ProfileAction { starred, hidden }
 /// 改成真正的页面后，每一项都能带一句说明，也不用把「关于」和「退出登录」
 /// 混在同一个下拉菜单里。
 class ProfilePage extends StatefulWidget {
-  const ProfilePage({super.key});
+  const ProfilePage({super.key, this.embedded = false, this.onOpenPreset});
+
+  /// 嵌在 4 Tab 底栏壳内时，登录/退出/跳转固定视图不执行 pop。
+  final bool embedded;
+
+  /// 在嵌入模式下把「我的收藏/已关闭」等固定视图切回雷达 Tab。
+  final ValueChanged<String>? onOpenPreset;
 
   /// 构建时由 `--dart-define=APP_VERSION` 注入（见 app-release.yml）；没注入时退回 1.0.0。
   static const version = String.fromEnvironment('APP_VERSION', defaultValue: '1.0.0');
@@ -43,7 +49,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!mounted) return;
     // 登录成功就回列表：登录态由 AppState 广播，列表自己会重取；
     // 停在这一页只会让用户以为「怎么还在原处」。
-    if (ok == true) Navigator.of(context).pop();
+    if (ok == true && !widget.embedded) Navigator.of(context).pop();
   }
 
   Future<void> _logout() async {
@@ -60,7 +66,7 @@ class _ProfilePageState extends State<ProfilePage> {
     }
     if (!mounted) return;
     if (failure != null) showMessageOn(messenger, failure);
-    navigator.pop();
+    if (!widget.embedded) navigator.pop();
   }
 
   Future<void> _openHomepage() async {
@@ -174,8 +180,30 @@ class _ProfilePageState extends State<ProfilePage> {
               colors,
               '阅读',
               [
-                _row(colors, icon: Icons.star_border, title: '我的收藏', onTap: () => Navigator.of(context).pop(ProfileAction.starred)),
-                _row(colors, icon: Icons.visibility_off_outlined, title: '已关闭', onTap: () => Navigator.of(context).pop(ProfileAction.hidden)),
+                _row(
+                  colors,
+                  icon: Icons.star_border,
+                  title: '我的收藏',
+                  onTap: () {
+                    if (widget.embedded && widget.onOpenPreset != null) {
+                      widget.onOpenPreset!('starred');
+                    } else {
+                      Navigator.of(context).pop(ProfileAction.starred);
+                    }
+                  },
+                ),
+                _row(
+                  colors,
+                  icon: Icons.visibility_off_outlined,
+                  title: '已关闭',
+                  onTap: () {
+                    if (widget.embedded && widget.onOpenPreset != null) {
+                      widget.onOpenPreset!('hidden');
+                    } else {
+                      Navigator.of(context).pop(ProfileAction.hidden);
+                    }
+                  },
+                ),
               ],
             ),
           ],
