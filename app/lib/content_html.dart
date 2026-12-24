@@ -373,11 +373,23 @@ class _HtmlParser {
   }
 
   void _flushBlock() {
-    final spans = _spans.map((span) => ContentSpan(span.text.trimRight(), bold: span.bold, italic: span.italic, monospace: span.monospace, link: span.link)).toList();
+    final spans = List<ContentSpan>.of(_spans);
     _spans.clear();
     final pending = _pendingKind;
     _pendingKind = null;
-    if (spans.isEmpty || spans.every((span) => span.text.trim().isEmpty)) return;
+    while (spans.isNotEmpty && spans.last.text.trim().isEmpty) {
+      spans.removeLast();
+    }
+    if (spans.isEmpty) return;
+    final last = spans.last;
+    spans[spans.length - 1] = ContentSpan(
+      last.text.trimRight(),
+      bold: last.bold,
+      italic: last.italic,
+      monospace: last.monospace,
+      link: last.link,
+    );
+    if (spans.every((span) => span.text.trim().isEmpty)) return;
 
     final kind = pending ??
         (_inPre

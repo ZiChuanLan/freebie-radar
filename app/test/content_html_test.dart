@@ -111,4 +111,9 @@ void main() {
     final parsed = ParsedContent.parse(raw);
     expect(parsed.blocks.single.plainText.length, lessThanOrEqualTo(8100));
   });
+
+  test('行内标签前的空格不被吞掉（如 赠送 <strong>Alan Wake 2</strong>）', () {
+    final parsed = ParsedContent.parse('<p>本周限时免费赠送 <strong>Alan Wake 2</strong>，点击领取。</p>');
+    expect(parsed.blocks.single.plainText, '本周限时免费赠送 Alan Wake 2，点击领取。');
+  });
 }

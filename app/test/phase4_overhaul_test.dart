@@ -62,8 +62,8 @@ void main() {
 
       await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.widgetWithText(ChoiceChip, '深色'));
-      await tester.tap(find.widgetWithText(ChoiceChip, '深色'));
+      await tester.ensureVisible(find.text('深色'));
+      await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
 
       expect(state.themeMode, ThemeMode.dark);
