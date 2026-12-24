@@ -9,6 +9,10 @@ import '../widgets/press_scale.dart';
 import '../widgets/error_view.dart';
 import 'login_page.dart';
 import 'push_settings_page.dart';
+import 'block_rules_page.dart';
+import 'bot_tokens_page.dart';
+import 'change_password_page.dart';
+import 'subscriptions_page.dart';
 
 /// 从「我的」回列表时要顺带切过去的固定视图。
 ///
@@ -206,12 +210,61 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ],
             ),
+            const SizedBox(height: AppSpace.xl),
+            _group(
+              colors,
+              '个性化与接入',
+              [
+                _row(
+                  colors,
+                  icon: Icons.bookmark_border,
+                  title: '关注词',
+                  subtitle: '管理优先提醒的关键词',
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const SubscriptionsPage()),
+                  ),
+                ),
+                _row(
+                  colors,
+                  icon: Icons.block_outlined,
+                  title: '屏蔽词',
+                  subtitle: '过滤不想看到的关键词',
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const BlockRulesPage()),
+                  ),
+                ),
+                _row(
+                  colors,
+                  icon: Icons.smart_toy_outlined,
+                  title: 'Bot Token / Muse',
+                  subtitle: '生成凭证与一键复制接入提示词',
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const BotTokensPage()),
+                  ),
+                ),
+                _row(
+                  colors,
+                  icon: Icons.password_outlined,
+                  title: '修改密码',
+                  subtitle: '设置或更新登录密码',
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(builder: (_) => const ChangePasswordPage()),
+                  ),
+                ),
+              ],
+            ),
           ],
           const SizedBox(height: AppSpace.xl),
           _group(
             colors,
             '提醒',
             [_reminderRow(colors, state)],
+          ),
+          const SizedBox(height: AppSpace.xl),
+          _group(
+            colors,
+            '外观',
+            [_themeRow(colors, state)],
           ),
           const SizedBox(height: AppSpace.xl),
           _group(
@@ -346,26 +399,108 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  /// 提醒开关读的是 `pushAlertsEnabled`，而这个偏好位在「通知权限被拒 / 前台服务起不来」
-  /// 时由 AppState 自己回写成 false（见 `_syncPushAlerts`）——也就是说现有字段只能区分
-  /// 「开着」和「没开」两种。第三种状态（开了但被系统拒）在 AppState 里没有独立字段可读，
-  /// 真要显示它得让 AppState 暴露 `PushNotificationHost` 的状态，本次不动业务逻辑，
-  /// 所以这里只把「为什么会自己关掉」写在说明里。
+  /// 区分「用户主动关闭」与「系统通知权限未授予」，后者直接提供去系统设置入口。
   Widget _reminderRow(AppColors colors, AppState state) {
+    final alertState = state.pushAlertState;
     final on = state.pushAlertsEnabled;
-    return _row(
-      colors,
-      icon: Icons.notifications_none,
-      title: '新条目提醒',
-      subtitle: !state.isLoggedIn
+    final subtitle = switch (alertState) {
+      PushAlertState.permissionDenied => '系统通知权限未授予，无法弹出通知',
+      PushAlertState.waitingLogin => '开关已开启，登录后建立提醒连接',
+      PushAlertState.active => '已开启：保持后台连接，有新条目时发系统通知',
+      PushAlertState.disabledByUser => !state.isLoggedIn
           ? '选择本机接收哪些推送内容（需登录）'
-          : on
-              ? '已开启：保持一条后台连接，有新条目时发系统通知'
-              : '未开启。系统通知被拒绝时开关会自动回到关闭，请到系统设置里允许通知',
-      onTap: _openPushSettings,
-      trailing: Switch(
-        value: on,
-        onChanged: (value) => state.setPushAlertsEnabled(value),
+          : '已关闭，开启后有新条目时发系统通知',
+    };
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _row(
+          colors,
+          icon: alertState == PushAlertState.permissionDenied
+              ? Icons.notifications_off_outlined
+              : Icons.notifications_none,
+          title: '新条目提醒',
+          subtitle: subtitle,
+          onTap: _openPushSettings,
+          trailing: Switch(
+            value: on,
+            onChanged: (value) => state.setPushAlertsEnabled(value),
+          ),
+        ),
+        if (alertState == PushAlertState.permissionDenied)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpace.lg, 0, AppSpace.lg, AppSpace.md),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+              decoration: BoxDecoration(
+                color: colors.alertSoft,
+                borderRadius: AppRadius.mdAll,
+                border: Border.all(color: colors.alert.withValues(alpha: 0.25)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '系统已禁止通知权限，请在系统设置中允许通知。',
+                      style: AppType.meta.copyWith(color: colors.alert),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => state.openNotificationSettings(),
+                    child: const Text('去系统设置开启通知'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _themeRow(AppColors colors, AppState state) {
+    final current = state.themeMode;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.lg, AppSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.palette_outlined, size: 20, color: colors.ink600),
+              const SizedBox(width: AppSpace.md),
+              Text('外观主题', style: AppType.rowLabel.copyWith(color: colors.ink950)),
+            ],
+          ),
+          const SizedBox(height: AppSpace.md),
+          Wrap(
+            spacing: AppSpace.sm,
+            runSpacing: AppSpace.sm,
+            children: [
+              for (final entry in const [
+                (mode: ThemeMode.system, label: '跟随系统'),
+                (mode: ThemeMode.light, label: '浅色'),
+                (mode: ThemeMode.dark, label: '深色'),
+              ])
+                ChoiceChip(
+                  label: Text(entry.label),
+                  selected: current == entry.mode,
+                  onSelected: (_) {
+                    hapticSelection();
+                    state.setThemeMode(entry.mode);
+                  },
+                  showCheckmark: false,
+                  backgroundColor: colors.surfaceSubtle,
+                  selectedColor: colors.accentSoft,
+                  side: BorderSide(color: current == entry.mode ? colors.accent : colors.line),
+                  labelStyle: AppType.meta.copyWith(
+                    fontFamily: 'Roboto',
+                    color: current == entry.mode ? colors.accent : colors.ink600,
+                    fontWeight: current == entry.mode ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

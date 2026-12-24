@@ -306,6 +306,7 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
           selectedColor: colors.accentSoft,
           side: BorderSide(color: selected ? colors.accent : colors.line),
           labelStyle: AppType.meta.copyWith(
+            fontFamily: 'Roboto',
             color: selected ? colors.accent : colors.ink600,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
           ),
