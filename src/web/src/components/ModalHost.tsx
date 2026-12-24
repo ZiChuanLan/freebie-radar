@@ -118,7 +118,7 @@ export function ModalHost({ controller }: { controller: FeedController }) {
       )}
 
       {prefsOpen && canPersonalize && !personalSuspended && (
-        <Dialog label={t("个性化偏好与权重微调")} onClose={() => setPrefsOpen(false)} className="w-full max-w-[600px] overflow-hidden rounded-xl border border-ink-200 bg-surface p-0 text-left shadow-xl">
+        <Dialog label={t("个性化偏好与权重微调")} onClose={() => setPrefsOpen(false)} className="prefs-dialog w-full max-w-[600px] rounded-xl border border-ink-200 bg-surface p-0 text-left shadow-xl">
           <Suspense fallback={<div className="p-6 text-[12px] text-ink-500">{t("加载中…")}</div>}>
             <PreferencesPanel
               compact
