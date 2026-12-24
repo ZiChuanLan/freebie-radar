@@ -24,7 +24,8 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "release:notes": "node --no-warnings scripts/release-notes.mjs"
+    "release:notes": "node --no-warnings scripts/release-notes.mjs",
+    "mcp": "tsx mcp/server.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.4",

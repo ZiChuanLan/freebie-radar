@@ -55,6 +55,7 @@ export default defineConfig({
           { text: "Webhook 渠道模板与个人 Bot 接入", link: "/webhook-integration" },
           { text: "个人 Bot 接入契约", link: "/bot-integration" },
           { text: "Muse 零部署接入", link: "/muse-quickstart" },
+          { text: "MCP 服务接入（AI Agent）", link: "/mcp" },
           { text: "时效性与价格筛选", link: "/timing" },
         ],
       },
