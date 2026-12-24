@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   BookOpen,
+  CircleHelp,
   Download,
   Github,
   Globe,
@@ -9,7 +10,7 @@ import {
   MoreHorizontal,
   RefreshCw,
   Search,
-  Settings,
+  Shield,
   SlidersHorizontal,
   User,
   X,
@@ -314,45 +315,36 @@ export function AppShell({ controller }: { controller: FeedController }) {
           </button>
         </div>
 
-        {/* 侧栏底部：selfhost 直达「设置」，public 登录用户进「个人中心」，public 访客保持留白 */}
-        {(!isPublicSite || me) && (
-          <div className="mt-auto hidden border-t border-ink-200 pt-3 lg:block">
-            {!isPublicSite ? (
-              <button
-                type="button"
-                data-tab="admin"
-                data-tour="settings"
-                aria-current={tab === "admin" || ADMIN_TABS.has(tab) ? "page" : undefined}
-                onClick={() => handleTab("admin")}
-                className={
-                  "flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors " +
-                  (tab === "admin" || ADMIN_TABS.has(tab)
-                    ? "bg-canvas-subtle font-semibold text-ink-950"
-                    : "text-ink-600 hover:bg-canvas-subtle/70 hover:text-ink-950")
-                }
-              >
-                <Settings size={14} className={tab === "admin" || ADMIN_TABS.has(tab) ? "text-accent" : "text-ink-400"} />
-                <span>{t("设置")}</span>
-              </button>
-            ) : me ? (
-              <button
-                type="button"
-                data-tab="me"
-                aria-current={tab === "me" ? "page" : undefined}
-                onClick={() => handleTab("me")}
-                className={
-                  "flex min-h-9 w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors " +
-                  (tab === "me"
-                    ? "bg-canvas-subtle font-semibold text-ink-950"
-                    : "text-ink-600 hover:bg-canvas-subtle/70 hover:text-ink-950")
-                }
-              >
-                <User size={14} className={tab === "me" ? "text-accent" : "text-ink-400"} />
-                <span className="truncate">{t("个人中心")}</span>
-              </button>
-            ) : null}
+        {/* 侧栏底部：全模式全身份固定入口，不随登录态/站点模式漂移 */}
+        <div className="mt-auto hidden border-t border-ink-200 pt-3 lg:block">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-tab="admin"
+              data-tour="settings"
+              aria-current={tab === "admin" || ADMIN_TABS.has(tab) ? "page" : undefined}
+              onClick={() => handleTab("admin")}
+              className={
+                "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors " +
+                (tab === "admin" || ADMIN_TABS.has(tab)
+                  ? "bg-canvas-subtle font-semibold text-ink-950"
+                  : "text-ink-600 hover:bg-canvas-subtle/70 hover:text-ink-950")
+              }
+            >
+              <Shield size={14} className={tab === "admin" || ADMIN_TABS.has(tab) ? "text-accent" : "text-ink-400"} />
+              <span className="truncate">{t("管理后台")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWelcomeOpen(true)}
+              aria-label={t("使用说明")}
+              title={t("使用说明")}
+              className={ICON_BTN + " shrink-0"}
+            >
+              <CircleHelp size={14} />
+            </button>
           </div>
-        )}
+        </div>
       </aside>
   );
 }

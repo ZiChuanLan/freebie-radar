@@ -14,7 +14,7 @@ export const ME_SECTIONS = ["account", "rules", "push", "bot", "rss", "appearanc
 export type MeSection = typeof ME_SECTIONS[number];
 
 function rawHashSlug(hash: string): string {
-  return hash.replace(/^#/, "").split("?")[0] ?? "";
+  return hash.replace(/^#/, "").replace(/^\//, "").split("?")[0] ?? "";
 }
 
 export function readTab(hash: string): Tab {
@@ -26,7 +26,7 @@ export function readTab(hash: string): Tab {
 }
 
 export function readMeSection(hash: string): MeSection {
-  const clean = hash.replace(/^#/, "");
+  const clean = hash.replace(/^#/, "").replace(/^\//, "");
   const slug = clean.split("?")[0] ?? "";
   if (slug.startsWith("me/")) {
     const sub = slug.slice(3);
@@ -108,7 +108,7 @@ export function resolveNavigationRoute(input: {
   adminReady: boolean;
   workspaceScope: WorkspaceScope;
 }): { tab: Tab; meSection?: MeSection; workspaceScope?: WorkspaceScope; redirectUrl?: string } | null {
-  const clean = input.hash.replace(/^#/, "");
+  const clean = input.hash.replace(/^#/, "").replace(/^\//, "");
   const slug = clean.split("?")[0] ?? "";
   const query = clean.includes("?") ? clean.slice(clean.indexOf("?") + 1) : "";
   const hashParams = new URLSearchParams(query);

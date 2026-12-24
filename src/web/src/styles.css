@@ -757,9 +757,6 @@ html[data-theme="dark"] .category-glyph {
 .scope-switch button:not(:disabled):hover { color: var(--color-ink-950); }
 .scope-link { min-height: 32px; padding: 4px 0; font-size: 12px; font-weight: 500; color: var(--color-accent); text-underline-offset: 3px; }
 .scope-link:hover { text-decoration: underline; }
-.first-visit-notice { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; padding: 5px 24px; border-bottom: 1px solid var(--color-ink-200); background: var(--color-canvas); }
-.notice-dismiss { display: inline-flex; min-width: 32px; min-height: 32px; align-items: center; justify-content: center; border-radius: 6px; color: var(--color-ink-500); }
-.notice-dismiss:hover { background: var(--color-canvas-subtle); color: var(--color-ink-950); }
 [data-tour="toolbar"] { position: sticky; top: 0; z-index: 25; }
 .feed-toolbar { position: sticky; top: 0; z-index: 25; background: var(--color-surface); display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 4px 24px; border-bottom: 1px solid var(--color-ink-200); color: var(--color-ink-500); }
 .feed-view-switch { display: inline-flex; min-height: 30px; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--color-ink-200); border-radius: 6px; background: var(--color-canvas); }
@@ -835,12 +832,11 @@ html:not([data-palette="liquid-glass"]) :is(.workspace-rail, .feed-card, .highli
 }
 @media (max-width: 639px) {
   .admin-panel button, .admin-panel select, .admin-panel summary, .admin-entries button, .admin-overview-cards button { min-height: 44px; }
-  .first-visit-notice { padding: 7px 14px; gap: 8px; }
   .feed-toolbar { padding-inline: 14px; gap: 8px; }
   .channel-nav button { min-height: 44px; padding-inline: 10px; font-size: 12px; }
   .feed-view-switch button, .feed-rule-note summary, .feed-more > summary { min-height: 44px; }
   .feed-more > summary { width: 44px; height: 44px; }
-  .workspace-rail button, .workspace-rail nav button, .workspace-rail a, .channel-nav button, .feed-controls button, .feed-controls select, .scope-switch button, .scope-link, .notice-dismiss, .site-dialog button, .subnav-tabs button, .footer-admin-link { min-height: 44px; }
+  .workspace-rail button, .workspace-rail nav button, .workspace-rail a, .channel-nav button, .feed-controls button, .feed-controls select, .scope-switch button, .scope-link, .site-dialog button, .subnav-tabs button { min-height: 44px; }
   .workspace-rail .search-clear-btn { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
   .workspace-rail .mobile-toolbar button, .workspace-rail .mobile-toolbar a, .workspace-rail .mobile-toolbar summary { width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-color: transparent; background: transparent; }
   .workspace-rail .mobile-toolbar summary { border: 1px solid transparent; }
@@ -983,10 +979,6 @@ html[data-palette="liquid-glass"] .feed-controls {
   border-bottom-color: var(--lg-hairline);
 }
 
-html[data-palette="liquid-glass"] .first-visit-notice {
-  background: var(--lg-glass-bar);
-  border-bottom-color: var(--lg-hairline);
-}
 
 html[data-palette="liquid-glass"][data-theme="light"] footer {
   background: oklch(1 0 0 / 0.48);
