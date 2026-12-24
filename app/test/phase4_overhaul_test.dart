@@ -305,9 +305,9 @@ void main() {
       expect(api.rotatedBotTokenIds, [1]);
       expect(find.textContaining('frbot_rotated_1_secret'), findsOneWidget);
 
-      await tester.ensureVisible(find.widgetWithText(TextButton, '撤销'));
+      await tester.ensureVisible(find.widgetWithText(OutlinedButton, '撤销'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, '撤销'));
+      await tester.tap(find.widgetWithText(OutlinedButton, '撤销'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, '确认撤销'));
       await tester.pumpAndSettle();

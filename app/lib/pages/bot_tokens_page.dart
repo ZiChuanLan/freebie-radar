@@ -387,11 +387,12 @@ class _BotTokensPageState extends State<BotTokensPage> {
                       child: const Text('轮换'),
                     ),
                     const SizedBox(width: AppSpace.xs),
-                    TextButton(
-                      style: TextButton.styleFrom(
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
                         foregroundColor: colors.alert,
+                        side: _busy ? null : BorderSide(color: colors.alert.withValues(alpha: 0.45)),
                         minimumSize: const Size(44, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+                        padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
                       ),
                       onPressed: _busy ? null : () => unawaited(_revoke(_tokens[i])),
                       child: const Text('撤销'),
