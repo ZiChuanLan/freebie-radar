@@ -211,6 +211,22 @@ describe("自建站登录入口与用户管理端到端（真实浏览器）", (
       await page.getByRole("button", { name: "创建本地账号" }).click();
       await page.getByText("@boss").waitFor({ timeout: 15000 });
       assert.ok((await usersTab.innerText()).includes("用户 (1)"), "创建后用户页签计数应变为 1");
+
+      // 6. 手机端 390px 主导航完整显示不裁切，管理后台可从顶栏「更多工具」菜单直达
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('nav[aria-label="页面导航"]:visible').waitFor({ timeout: 10000 });
+      const navFit = await page.evaluate(() => {
+        const nav = document.querySelector('nav[aria-label="页面导航"]') as HTMLElement | null;
+        if (!nav) return { ok: false, scrollW: -1, clientW: -1 };
+        return { ok: nav.scrollWidth <= nav.clientWidth + 1, scrollW: nav.scrollWidth, clientW: nav.clientWidth };
+      });
+      assert.ok(navFit.ok, `390px 下 3 个主导航按钮应完整显示不裁切：${JSON.stringify(navFit)}`);
+      await page.locator('details.feed-more summary[aria-label="更多工具"]').click();
+      const adminMenuItem = page.locator('details.feed-more .feed-more-menu button', { hasText: "管理后台" });
+      await adminMenuItem.waitFor({ timeout: 5000 });
+      assert.ok(((await adminMenuItem.boundingBox())?.height ?? 0) >= 44, "手机端更多菜单里的管理后台入口热区 >=44px");
+      await adminMenuItem.click();
+      await page.waitForFunction(() => location.hash.startsWith("#admin"), null, { timeout: 10000 });
     } finally {
       await context.close();
     }
@@ -246,6 +262,7 @@ describe("自建站登录入口与用户管理端到端（真实浏览器）", (
       const adminEntry = page.locator('[data-tab="admin"]:visible').first();
       await adminEntry.waitFor({ timeout: 5000 });
       assert.ok((await adminEntry.innerText()).includes("管理后台"), "左下角固定「管理后台」入口应保持可见");
+      assert.equal(await page.locator('section[aria-label="站长提示"]').count(), 0, "已登录个人账号后不应再向普通用户展示站长首次使用提示");
 
       await visibleAccount.getByRole("button", { name: "打开个人中心" }).click();
       await page.waitForFunction(() => window.location.hash.startsWith("#me"), null, { timeout: 10000 });

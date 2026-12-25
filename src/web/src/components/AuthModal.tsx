@@ -167,7 +167,7 @@ export function AuthModal({
           {loginDisabled ? (
             <div className="space-y-3 rounded-lg border border-ink-200 bg-surface px-3.5 py-3">
               <p className="text-[12px] leading-relaxed text-ink-600">
-                {t("浏览公开资源无需登录。开启个人账号后，可同步收藏与订阅、配置个人推送和 Bot Token；管理站点请使用左下角的「管理后台」（管理密码与个人账号相互独立）。")}
+                {t("开启个人账号后，可同步收藏与订阅、配置个人推送和 Bot Token；管理站点请使用左下角的「管理后台」（管理密码与个人账号相互独立）。")}
               </p>
               {adminReady ? (
                 <button

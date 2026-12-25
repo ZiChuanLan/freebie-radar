@@ -34,9 +34,10 @@ test("模块 A：管理入口全站唯一化（侧栏/手机/页脚/后台文案
 
   const mobile = readWeb("components/MobileNav.tsx");
   assert.ok(!mobile.includes("!isPublicSite"), "手机端管理入口不再只在 selfhost 显示");
-  assert.ok(mobile.includes('data-tab="admin"'), "手机端有固定管理后台入口");
-  assert.ok(mobile.includes('aria-label={t("管理后台")}'), "手机端管理入口 aria-label 统一");
-  assert.ok(mobile.includes("min-h-[44px]"), "手机端管理入口热区 >=44px");
+  assert.ok(!mobile.includes('data-tab="admin"'), "手机主导航行不再硬塞管理按钮挤压「外部检索」");
+  assert.ok(shell.includes('handleTab("admin")'), "手机端可通过顶栏「更多工具」菜单或侧栏底部进入管理后台");
+  assert.ok(shell.includes('t("管理后台")'), "手机端菜单与侧栏管理入口文案统一为「管理后台」");
+  assert.ok(!mobile.includes('data-tour="settings"'), "data-tour=settings 全局唯一（不再与侧栏重复）");
 
   const app = readWeb("App.tsx");
   assert.ok(!app.includes("footer-admin-link"), "页脚漂移的管理链接已删除");
@@ -73,6 +74,7 @@ test("模块 B：首次打开不自动弹窗/聚光灯，手动入口保留", ()
   const feed = readWeb("components/FeedWorkspace.tsx");
   assert.ok(!feed.includes("first-visit-notice"), "顶部首访公告横幅已删除");
   assert.ok(feed.includes("<SelfhostAdminHint"), "自建站未解锁管理区时显示单行站长提示");
+  assert.ok(feed.includes('!isPublicSite && !adminReady && !me && !bootData.loginEnabled && <SelfhostAdminHint'), "站长提示只在自建站全新未配置初始态显示（登录个人账号或已开放登录后不再显示）");
   assert.ok(feed.includes("isPublicSite && checklistRole === \"reader\""), "读者清单只在公开站非站长身份显示");
 
   const welcome = readWeb("components/WelcomeModal.tsx");

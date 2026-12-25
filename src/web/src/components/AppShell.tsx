@@ -165,6 +165,7 @@ export function AppShell({ controller }: { controller: FeedController }) {
             <details className="feed-more">
               <summary aria-label={t("更多工具")} title={t("更多工具")} data-tour="rss"><MoreHorizontal size={16} aria-hidden="true" /></summary>
               <div className="feed-more-menu">
+                <button type="button" onClick={(e) => { e.currentTarget.closest("details")!.open = false; handleTab("admin"); }}><Shield size={14} aria-hidden="true" /> {t("管理后台")}</button>
                 <button type="button" onClick={() => setWelcomeOpen(true)}><BookOpen size={14} /> {t("站点说明与使用提示")}</button>
                 <button type="button" onClick={() => setRssOpen(true)}><Globe2 size={14} /> {t("RSS 订阅")}</button>
                 <a href={REPO_URL} target="_blank" rel="noreferrer"><Github size={14} /> GitHub</a>

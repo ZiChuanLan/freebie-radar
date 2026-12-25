@@ -430,7 +430,7 @@ export function FeedWorkspace({ controller }: { controller: FeedController }) {
               {bootData && bootData.onboarding?.enabled !== false && isPublicSite && checklistRole === "reader" && (
                 <SetupChecklist role="reader" userKey={String(me?.id ?? "guest")} onAction={handleChecklistAction} />
               )}
-              {bootData && !isPublicSite && !adminReady && <SelfhostAdminHint onOpenAdmin={() => handleTab("admin")} />}
+              {bootData && !isPublicSite && !adminReady && !me && !bootData.loginEnabled && <SelfhostAdminHint onOpenAdmin={() => handleTab("admin")} />}
               {activeFilterCount > 0 && !mobileFilterBar && <div className="flex items-center justify-between gap-3 border-b border-ink-100 bg-brand-subtle/40 px-3.5 py-2 text-[12px] sm:hidden">
                 <button type="button" onClick={() => setMobileFilterBar(true)} className="min-w-0 truncate text-ink-700">{t("已筛选 {n} 项", { n: activeFilterCount })}{source ? ` · ${sourceName(source)}` : ""}{categories.length ? ` · ${categories.map((cat) => t(categoryLabelForPreset(cat, preset, channels))).join("、")}` : ""} · {t("查看条件")}</button>
                 <button type="button" onClick={resetFilters} className="shrink-0 font-medium text-accent">{t("清除")}</button>
