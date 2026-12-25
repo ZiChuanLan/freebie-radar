@@ -87,7 +87,9 @@ export function reconcileRecentCanonicalClusters(options?: {
 
     for (const group of groups.values()) {
       if (group.length < 2) continue;
-      // 组内已有 canonical_id 时沿用已有簇根；否则选分数最高、id 最小的成员做根
+      // 设计铁律：绝不改写任何已有的非 NULL canonical_id（宁漏并，绝不拆散/搬走既有簇）。
+      // 这里只把尚未入簇（canonical_id IS NULL）的新条目挂到目标根上，已有簇成员一律不动，
+      // 因此永远不会把两个既有簇整簇吞并成一个，天然幂等、可重复执行。
       const existingRoots = new Set<number>();
       for (const e of group) {
         if (e.canonicalId != null && e.canonicalId > 0) existingRoots.add(resolveRoot(e.canonicalId));
@@ -99,18 +101,12 @@ export function reconcileRecentCanonicalClusters(options?: {
         const best = [...group].sort((a, b) => b.score - a.score || a.id - b.id)[0]!;
         target = best.id;
       }
-      const losingRoots = [...existingRoots].filter((r) => r !== target);
       tx(() => {
-        for (const r of losingRoots) {
-          const res = run("UPDATE items SET canonical_id = ? WHERE canonical_id = ?", target, r);
-          linked += Number(res.changes ?? 0);
-        }
         for (const e of group) {
           const res = run(
-            "UPDATE items SET canonical_id = ? WHERE id = ? AND (canonical_id IS NULL OR canonical_id != ?)",
+            "UPDATE items SET canonical_id = ? WHERE id = ? AND canonical_id IS NULL",
             target,
             e.id,
-            target,
           );
           linked += Number(res.changes ?? 0);
         }

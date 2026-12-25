@@ -67,12 +67,15 @@ const insertItem = (o: {
   );
 };
 
-test("平台别名与期数序号归一：E宝/Epic 同一品牌，第九款/#9/第9款 同一序号", () => {
+test("平台别名与期数序号归一：E宝/Epic 同一品牌，第九款/第9款 同一序号，#N 与第N期/弹/波 不再算期数", () => {
   assert.deepEqual([...extractPlatformBrands("E宝第9款开箱：《星之海》0元领")], ["epic"]);
   assert.deepEqual([...extractPlatformBrands("epic连送游戏第九款")], ["epic"]);
   assert.deepEqual([...extractIssueIndexes("E宝第9款开箱：《星之海》0元领")], ["idx:9"]);
   assert.deepEqual([...extractIssueIndexes("epic连送游戏第九款")], ["idx:9"]);
-  assert.deepEqual([...extractIssueIndexes("神秘遊戲 #9《星之海》暮光版")], ["idx:9"]);
+  assert.equal(extractIssueIndexes("神秘遊戲 #9《星之海》暮光版").size, 0, "裸 #N 是话题号/楼层号，不再做期数桥接");
+  assert.equal(extractIssueIndexes("Epic 周报第1期：《游戏A》").size, 0, "第 N 期是栏目名，不再做期数桥接");
+  assert.equal(extractIssueIndexes("Epic 第2弹：《游戏A》").size, 0, "第 N 弹噪声大，不再做期数桥接");
+  assert.equal(extractIssueIndexes("Epic 第3波福利").size, 0, "第 N 波噪声大，不再做期数桥接");
   assert.deepEqual([...extractIssueIndexes("Epic 第8款免费领取：《奥日》")], ["idx:8"]);
   assert.equal(extractIssueIndexes("Epic 喜加一：《斗阵骑士》").size, 0, "喜加一是数量不是期数");
 });
@@ -175,6 +178,45 @@ test("reconcileRecentCanonicalClusters：5 条漏并的《星之海》/第9款�
 
   const second = reconcileRecentCanonicalClusters({ nowMs: Date.now() });
   assert.equal(second.linked, 0, "重复执行必须幂等");
+});
+
+test("reconcileRecentCanonicalClusters：绝不改写任何已有的非 NULL canonical_id，只挂 NULL 新条目", () => {
+  db.run("DELETE FROM items");
+  const now = new Date().toISOString();
+  const base = { category: "game", aiKeep: 1, publishedAt: now };
+  // 两个已存在的不同簇（标题都含「Epic 第9款」+《星之海》，故意落进同一 bucket 组）
+  insertItem({ ...base, id: 10, title: "Epic 第9款免费领取：《星之海》", score: 70, canonicalId: 10 });
+  insertItem({ ...base, id: 20, title: "Epic 第9款《星之海：日落版》限时免费", score: 90, canonicalId: 20 });
+  // 一条尚未入簇的同主题新条目
+  insertItem({ ...base, id: 30, title: "E宝第9款开箱：《星之海》0元领", score: 80 });
+
+  const canonicalOf = (id: number) =>
+    db.get<{ canonical_id: number | null }>("SELECT canonical_id FROM items WHERE id = ?", id)?.canonical_id ?? null;
+
+  const first = reconcileRecentCanonicalClusters({ nowMs: Date.now() });
+  assert.equal(canonicalOf(10), 10, "既有簇 10 的根不得被改写");
+  assert.equal(canonicalOf(20), 20, "既有簇 20 的根不得被改写（不整簇吞并）");
+  assert.equal(first.linked, 1, "只有 NULL 新条目应被挂接");
+  assert.notEqual(canonicalOf(30), null, "NULL 新条目应挂到目标根");
+  assert.equal(canonicalOf(30), 10, "目标根取已有根中最小 id");
+
+  const second = reconcileRecentCanonicalClusters({ nowMs: Date.now() });
+  assert.equal(second.linked, 0, "重复执行必须幂等");
+});
+
+test("reconcileRecentCanonicalClusters：组内全是 NULL 时目标根自指，且幂等", () => {
+  db.run("DELETE FROM items");
+  const now = new Date().toISOString();
+  const base = { category: "game", aiKeep: 1, publishedAt: now };
+  insertItem({ ...base, id: 40, title: "Epic 第9款免费领取：《星之海》", score: 60 });
+  insertItem({ ...base, id: 50, title: "E宝第9款《星之海》0元领", score: 80 });
+  const first = reconcileRecentCanonicalClusters({ nowMs: Date.now() });
+  const canonicalOf = (id: number) =>
+    db.get<{ canonical_id: number | null }>("SELECT canonical_id FROM items WHERE id = ?", id)?.canonical_id ?? null;
+  assert.equal(first.linked, 2);
+  assert.equal(canonicalOf(50), 50, "无既有根时选 score 最高者做根，根自指");
+  assert.equal(canonicalOf(40), 50);
+  assert.equal(reconcileRecentCanonicalClusters({ nowMs: Date.now() }).linked, 0, "重复执行必须幂等");
 });
 
 test("列表折叠与 N 个来源对齐 canonical_id：跨 kind 4 条只出 1 条代表，related 展开 N-1 条", async () => {
