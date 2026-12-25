@@ -111,19 +111,24 @@ export function AppShell({ controller }: { controller: FeedController }) {
         <LogOut size={12} />
       </button>
     </div>
-  ) : bootData?.loginEnabled ? (
+  ) : (
     <button
       type="button"
       onClick={() => {
         setAuthHash(null);
         setAuthOpen(true);
       }}
-      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-solid px-2.5 py-1 text-[12px] font-medium whitespace-nowrap text-on-solid hover:bg-solid-hover lg:w-full lg:justify-center lg:py-1.5"
+      className={
+        "inline-flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium whitespace-nowrap lg:w-full lg:justify-center lg:py-1.5 " +
+        (bootData?.loginEnabled
+          ? "bg-solid text-on-solid hover:bg-solid-hover"
+          : "border border-ink-200 bg-surface text-ink-700 hover:bg-ink-100")
+      }
       title={t("登录")}
     >
       <User size={12} /> {t("登录")}
     </button>
-  ) : null;
+  );
 
   return (
       <aside className="workspace-rail w-full shrink-0 border-b border-ink-200 bg-canvas px-3.5 py-2 lg:flex lg:w-[232px] lg:flex-col lg:gap-4 lg:border-r lg:border-b-0 lg:px-3 lg:py-4">

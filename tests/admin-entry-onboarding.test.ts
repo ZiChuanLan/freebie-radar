@@ -191,3 +191,32 @@ test("模块 C：navigation 支持 #/admin 与 #/me 前导斜杠兼容", () => {
   const publicOld = resolveNavigationRoute({ hash: "#/ops", search: "", siteMode: "public", adminReady: false, workspaceScope: "personal" });
   assert.equal(publicOld?.tab, "admin");
 });
+
+test("模块 D：自建站登录入口固定、未开启登录只显示说明卡、用户管理不再被 isPublicSite 锁死", () => {
+  const shell = readWeb("components/AppShell.tsx");
+  assert.ok(!shell.includes(") : null;"), "未登录分支不得再返回 null（左上角「登录」入口固定渲染）");
+  assert.ok(shell.includes("border border-ink-200 bg-surface text-ink-700 hover:bg-ink-100"), "未开启登录时使用描边次要按钮");
+  assert.ok(shell.includes("bootData?.loginEnabled"), "已开启登录时仍使用实心主按钮");
+
+  const auth = readWeb("components/AuthModal.tsx");
+  assert.ok(auth.includes("当前未开启个人账号登录"), "未开启登录时展示状态说明卡标题");
+  assert.ok(auth.includes("我是站长，前往管理后台"), "未开启登录时提供站长跳转管理后台按钮");
+  assert.ok(auth.includes("前往开启登录"), "管理员已解锁时提供直达开启登录按钮");
+  assert.ok(auth.includes("onGoAdmin"), "跳转回调由 ModalHost 注入");
+
+  const panel = readWeb("components/SiteAdminPanel.tsx");
+  assert.ok(!panel.includes("if (!isPublicSite) return;"), "用户列表拉取不再被 isPublicSite 拦截");
+  assert.ok(!panel.includes('subTab === "users" && isPublicSite'), "用户页签渲染不再限定 public");
+  assert.ok(panel.includes('{ key: "users", label: t("用户 ({n})", { n: userTotal }), icon: Users }'), "用户页签无条件包含");
+  assert.ok(panel.includes('{ key: "invites" as const'), "邀请码页签保留");
+  assert.ok(panel.includes("...(isPublicSite"), "邀请码页签仍仅公开站显示");
+
+  const accessTab = readWeb("components/site/SiteAccessTab.tsx");
+  assert.ok(accessTab.includes("onOpenUsers"), "访问控制页签支持一键直达用户管理");
+
+  assert.equal(
+    resolveNavigationRoute({ hash: "#site?section=users", search: "", siteMode: "selfhost", adminReady: true, workspaceScope: "site" }),
+    null,
+    "自建站 #site?section=users 不得再被收敛丢弃 section",
+  );
+});

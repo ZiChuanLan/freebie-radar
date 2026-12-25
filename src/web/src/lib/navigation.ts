@@ -92,7 +92,8 @@ const LEGACY_ME_HASH: Record<string, MeSection> = {
   "me/appearance": "appearance",
 };
 
-const SITE_ONLY_SECTIONS = new Set(["users", "invites"]);
+// 自建站「用户」页签已开放（本地账号由站长创建），只有公开站专用的邀请码仍收敛回 #site
+const SITE_ONLY_SECTIONS = new Set(["invites"]);
 
 /**
  * 统一路由守卫与旧 hash 映射（需在 siteMode 与 authChecked 就绪后执行）：

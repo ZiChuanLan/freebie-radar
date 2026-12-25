@@ -19,7 +19,18 @@ import { FeedSourcePanel } from "./AppShell.tsx";
 
 /** 模态层：详情抽屉、快捷屏蔽、数据源抽屉、欢迎/登录/RSS/偏好弹窗、命令面板、快捷键与导览。 */
 export function ModalHost({ controller }: { controller: FeedController }) {
-  const { channels, detail, setDetail, quickBlock, setQuickBlock, cmdOpen, setCmdOpen, shortcutsOpen, setShortcutsOpen, toast, adminReady, boot, bootData, me, authOpen, setAuthOpen, authHash, setAuthHash, welcomeOpen, rssOpen, setRssOpen, tourOpen, sourceDrawerOpen, setSourceDrawerOpen, personalSuspended, canLike, canPersonalize, closeWelcome, closeTour, tourStepList, prefsOpen, setPrefsOpen, copyCode, query, stats, items, hot, digestDetail, detailLoading, detailError, setDetailNonce, detailPersonalSuffix, patch, quickBlockAdd, refreshAll, visible, currentIndex, commandList } = controller;
+  const { channels, detail, setDetail, quickBlock, setQuickBlock, cmdOpen, setCmdOpen, shortcutsOpen, setShortcutsOpen, toast, adminReady, boot, bootData, me, authOpen, setAuthOpen, authHash, setAuthHash, welcomeOpen, rssOpen, setRssOpen, tourOpen, sourceDrawerOpen, setSourceDrawerOpen, personalSuspended, canLike, canPersonalize, closeWelcome, closeTour, tourStepList, prefsOpen, setPrefsOpen, copyCode, query, stats, items, hot, digestDetail, detailLoading, detailError, setDetailNonce, detailPersonalSuffix, patch, quickBlockAdd, refreshAll, visible, currentIndex, commandList, handleTab } = controller;
+  // 自建站未开启登录时，从登录弹窗直达管理后台：已解锁管理区直接落「权限与访问」，未解锁走管理密码门
+  const openAdminSection = (section?: "access" | "users") => {
+    setAuthOpen(false);
+    if (adminReady && section) {
+      handleTab("site", {}, "site");
+      window.history.replaceState(window.history.state, "", `${location.pathname}${location.search}#site?section=${section}`);
+      window.dispatchEvent(new CustomEvent("radar-site-section", { detail: section }));
+      return;
+    }
+    handleTab("admin");
+  };
   return (
     <>
       {detail && (
@@ -80,6 +91,8 @@ export function ModalHost({ controller }: { controller: FeedController }) {
       {authOpen && bootData && (
         <AuthModal
           boot={bootData}
+          adminReady={adminReady}
+          onGoAdmin={openAdminSection}
           initialHash={authHash}
           onClose={() => setAuthOpen(false)}
           onDone={() => {

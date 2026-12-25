@@ -328,4 +328,10 @@ export const EN_ADMIN: Record<string, string> = {
   "已跳过": "Skipped",
   "取消跳过": "Unskip",
   "不配置也能运行：纯规则模式同样完成采集、去重与基础筛选。": "Works without AI too: rule-only mode handles collection, dedup, and basic filtering.",
+  // SiteAccessTab：开放登录入口说明与直达用户管理
+  "开启后左上角「登录」可用，支持 OAuth 或本地账号密码登录（同步偏好、个人推送与 Bot Token）；关闭时访客直接浏览无需登录，不影响管理后台。":
+    "When on, “Sign in” appears at the top left and supports OAuth or local username/password (syncing preferences, personal push and Bot tokens); when off, visitors browse without signing in and the admin console is unaffected.",
+  "本地账号由站长创建和管理；开启登录后需在此新建账号才能密码登录":
+    "Local accounts are created and managed by the site owner; after enabling sign-in, create an account here before username/password login works",
+  "管理用户 / 新建账号 →": "Manage users / new account →",
 };
