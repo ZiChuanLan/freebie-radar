@@ -9,9 +9,8 @@ import { after, before, describe, test } from "node:test";
 /**
  * 自建站登录入口端到端回归（真实后端 + Vite dev + 真实 Chrome）。
  *
- * 护栏自检：旧实现（71894c2）里 AppShell 未登录且 loginEnabled=false 时 accountNode 返回 null（左上角没有「登录」），
- * SiteAdminPanel 的 users 页签 / 拉取 / 渲染全部被 isPublicSite 锁死（自建站开登录后没有任何地方能建本地账号）。
- * 因此本文件第 1 步（断言左上角「登录」按钮）与第 2 步（断言「用户」页签）在旧代码上必然失败。
+ * 护栏自检（已实测）：把 AppShell.tsx 回退到 71894c2 时，第 1 步卡在「登录」按钮 30s 超时；
+ * 把 SiteAdminPanel.tsx 回退到 71894c2 时，第 2 步卡在「用户」页签 10s 超时（旧代码 users 被 isPublicSite 锁死）。
  */
 
 const repoRoot = resolve(import.meta.dirname, "..");
